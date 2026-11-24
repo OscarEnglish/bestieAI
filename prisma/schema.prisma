@@ -23,6 +23,13 @@ enum FlagColor {
   GREEN
 }
 
+enum MemoryCategory {
+  ROUTINE
+  PREFERENCE
+  INSIDE_JOKE
+  QUIRK
+}
+
 model User {
   id                 String              @id @default(cuid())
   email              String?             @unique
@@ -32,6 +39,21 @@ model User {
 
   relationshipStates RelationshipState[]
   messages           Message[]
+  memories           UserMemory[]
+}
+
+model UserMemory {
+  id         String         @id @default(cuid())
+  userId     String
+  category   MemoryCategory
+  fact       String
+  confidence Float          @default(1.0)
+  createdAt  DateTime       @default(now())
+  updatedAt  DateTime       @updatedAt
+
+  user       User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, category])
 }
 
 model Persona {
@@ -55,6 +77,7 @@ model RelationshipState {
   current_mood     Mood              @default(NEUTRAL)
   cooldown_until   DateTime?
   offense_tier     Int               @default(0)
+  evolved_persona  String?           // Self-written voice, vibe & behavioral adaptations
   createdAt        DateTime          @default(now())
   updatedAt        DateTime          @updatedAt
 
@@ -71,6 +94,8 @@ model DynamicBoundary {
   relationshipStateId String
   topic               String
   flag_color          FlagColor         @default(GREEN)
+  interaction_count   Int               @default(0)
+  harmless_streak     Int               @default(0)
   notes               String?
   createdAt           DateTime          @default(now())
   updatedAt           DateTime          @updatedAt
@@ -87,6 +112,10 @@ model Message {
   content             String
   sentiment_score     Float              @default(0.0)
   timestamp           DateTime           @default(now())
+
+  replyToId           String?
+  replyTo             Message?           @relation("MessageReplies", fields: [replyToId], references: [id], onDelete: SetNull)
+  replies             Message[]          @relation("MessageReplies")
 
   relationshipState   RelationshipState? @relation(fields: [relationshipStateId], references: [id], onDelete: Cascade)
   user                User?              @relation(fields: [userId], references: [id], onDelete: Cascade)

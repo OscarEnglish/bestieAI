@@ -1,29 +1,64 @@
 import { NextRequest, NextResponse } from "next/server";
-import { prisma } from "@/lib/prisma";
-import { processChatMessage } from "@/lib/state-machine";
+import { processUserTurn, processProactiveCheck } from "@/lib/brain";
+import {
+  getOrCreateDefaultUser,
+  getAllPersonas,
+  getPersonaByIdOrName,
+  getRelationshipWithDetails,
+  getUserMemories,
+} from "@/lib/db/queries";
+import { hasGeminiApiKey } from "@/lib/gemini";
+import { Mood } from "@prisma/client";
 
+/**
+ * Sector 3 — API Gateways: Chat Gateway
+ * Ultra-thin handler that validates requests and delegates completely to Sector 2 (The Brain)
+ * and Sector 1 (Database & Persistence queries).
+ */
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
-    const { message, userId, personaId } = body;
+    const { action, message, messages, replyToId, userId, personaId } = body;
 
-    if (!message || typeof message !== "string" || !message.trim()) {
+    // Handle intelligent conversation initiation during 30s inactivity
+    if (action === "initiate") {
+      const initiationResult = await processProactiveCheck({ userId, personaId });
       return NextResponse.json(
-        { error: "A valid 'message' string is required." },
+        {
+          ...initiationResult,
+          has_gemini_key: hasGeminiApiKey(),
+        },
+        { status: 200 }
+      );
+    }
+
+    const hasSingle = typeof message === "string" && message.trim().length > 0;
+    const hasMulti = Array.isArray(messages) && messages.length > 0;
+
+    if (!hasSingle && !hasMulti) {
+      return NextResponse.json(
+        { error: "A valid 'message' or 'messages' array is required." },
         { status: 400 }
       );
     }
 
-    const result = await processChatMessage({
-      prisma,
+    const result = await processUserTurn({
       userId,
       personaId,
-      message: message.trim(),
+      message: hasSingle ? message.trim() : undefined,
+      messages: hasMulti ? messages : undefined,
+      replyToId: replyToId || null,
     });
 
-    return NextResponse.json(result, { status: 200 });
+    return NextResponse.json(
+      {
+        ...result,
+        has_gemini_key: hasGeminiApiKey(),
+      },
+      { status: 200 }
+    );
   } catch (error: any) {
-    console.error("Error in /api/chat handler:", error);
+    console.error("Error in /api/chat POST:", error);
     return NextResponse.json(
       { error: error?.message || "Internal server error" },
       { status: 500 }
@@ -34,68 +69,18 @@ export async function POST(req: NextRequest) {
 export async function GET(req: NextRequest) {
   try {
     const searchParams = req.nextUrl.searchParams;
-    const userId = searchParams.get("userId");
-    const personaId = searchParams.get("personaId");
+    const userIdParam = searchParams.get("userId") || undefined;
+    const personaQuery = searchParams.get("personaId") || searchParams.get("persona") || undefined;
 
-    const user = userId
-      ? await prisma.user.findUnique({ where: { id: userId } })
-      : await prisma.user.findFirst();
-
-    const persona = personaId
-      ? await prisma.persona.findUnique({ where: { id: personaId } })
-      : await prisma.persona.findFirst({ where: { name: "AI-1" } });
-
-    if (!user || !persona) {
-      return NextResponse.json(
-        { message: "Chat engine ready. No active user or persona found." },
-        { status: 200 }
-      );
-    }
-
-    let relationship = await prisma.relationshipState.findUnique({
-      where: {
-        userId_personaId: {
-          userId: user.id,
-          personaId: persona.id,
-        },
-      },
-      include: {
-        boundaries: true,
-        messages: {
-          orderBy: { timestamp: "asc" },
-          take: 50,
-        },
-      },
-    });
-
-    if (relationship) {
-      const now = new Date();
-      if (
-        relationship.current_mood === "ANGRY" &&
-        relationship.cooldown_until &&
-        new Date(relationship.cooldown_until) <= now
-      ) {
-        relationship = await prisma.relationshipState.update({
-          where: { id: relationship.id },
-          data: {
-            current_mood: "NEUTRAL",
-            cooldown_until: null,
-            offense_tier: 0,
-          },
-          include: {
-            boundaries: true,
-            messages: {
-              orderBy: { timestamp: "asc" },
-              take: 50,
-            },
-          },
-        });
-      }
-    }
+    const user = await getOrCreateDefaultUser(userIdParam);
+    const allPersonas = await getAllPersonas();
+    const persona = await getPersonaByIdOrName(personaQuery);
+    const relationship = await getRelationshipWithDetails(user.id, persona.id);
+    const userMemories = await getUserMemories(user.id, 20);
 
     const isLocked = Boolean(
       relationship &&
-        relationship.current_mood === "ANGRY" &&
+        relationship.current_mood === Mood.ANGRY &&
         relationship.cooldown_until &&
         new Date(relationship.cooldown_until) > new Date()
     );
@@ -104,10 +89,14 @@ export async function GET(req: NextRequest) {
       status: "ready",
       user: { id: user.id, name: user.name },
       persona: { id: persona.id, name: persona.name, temperament: persona.temperament },
+      all_personas: allPersonas,
       relationship,
+      user_memories: userMemories,
       is_locked: isLocked,
+      has_gemini_key: hasGeminiApiKey(),
     });
   } catch (error: any) {
+    console.error("Error in /api/chat GET:", error);
     return NextResponse.json(
       { error: error?.message || "Internal server error" },
       { status: 500 }

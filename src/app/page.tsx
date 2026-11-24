@@ -1,31 +1,17 @@
 "use client";
 
 import React, { useState, useEffect, useRef } from "react";
-import {
-  Send,
-  AlertTriangle,
-  RotateCcw,
-  Sparkles,
-  ShieldAlert,
-  HeartHandshake,
-  Bot,
-  User,
-  Clock,
-  CheckCircle2,
-} from "lucide-react";
+import { Sparkles, Brain, Key, X, ExternalLink } from "lucide-react";
+import { ChatHeader, PersonaInfo } from "@/components/chat/ChatHeader";
+import { MessageList, MessageItem } from "@/components/chat/MessageList";
+import { LockoutBanner } from "@/components/chat/LockoutBanner";
+import { ChatInput } from "@/components/chat/ChatInput";
 
-interface MessageItem {
-  id?: string;
-  role: "user" | "assistant" | "system";
-  content: string;
-  sentiment_score?: number;
-  timestamp?: string | Date;
-}
-
-interface PersonaInfo {
+interface MemoryItem {
   id: string;
-  name: string;
-  temperament: string;
+  category: string;
+  fact: string;
+  confidence: number;
 }
 
 export default function BestieChatPage() {
@@ -35,16 +21,37 @@ export default function BestieChatPage() {
   const [tier, setTier] = useState<string>("Acquaintance");
   const [cooldownUntil, setCooldownUntil] = useState<string | null>(null);
   const [offenseTier, setOffenseTier] = useState<number>(0);
+  const [triggeredReason, setTriggeredReason] = useState<string | null>(null);
   const [isLocked, setIsLocked] = useState<boolean>(false);
   const [persona, setPersona] = useState<PersonaInfo | null>(null);
+  const [allPersonas, setAllPersonas] = useState<PersonaInfo[]>([]);
+  const [hasGeminiKey, setHasGeminiKey] = useState<boolean>(true);
 
   const [loading, setLoading] = useState(false);
+  const [isTyping, setIsTyping] = useState(false);
   const [initialLoading, setInitialLoading] = useState(true);
   const [resetting, setResetting] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [countdown, setCountdown] = useState<string>("");
 
-  const messagesEndRef = useRef<HTMLDivElement>(null);
+  // Modals
+  const [showMemoryModal, setShowMemoryModal] = useState(false);
+  const [showKeyModal, setShowKeyModal] = useState(false);
+  const [apiKeyInput, setApiKeyInput] = useState("");
+  const [savingKey, setSavingKey] = useState(false);
+  const [memories, setMemories] = useState<MemoryItem[]>([]);
+
+  // Replying state (swipe/quote)
+  const [replyingTo, setReplyingTo] = useState<MessageItem | null>(null);
+  const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
+
+  // Multi-message outgoing queue for rapid-fire typing
+  const outgoingQueueRef = useRef<string[]>([]);
+  const isProcessingQueueRef = useRef<boolean>(false);
+  const lastActivityTimeRef = useRef<number>(Date.now());
+
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -52,43 +59,55 @@ export default function BestieChatPage() {
 
   useEffect(() => {
     scrollToBottom();
-  }, [messages, loading]);
+  }, [messages, isTyping]);
 
-  // Load initial chat history and relationship state on mount
-  useEffect(() => {
-    async function fetchInitialData() {
-      try {
-        setInitialLoading(true);
-        const res = await fetch("/api/chat");
-        if (!res.ok) throw new Error("Failed to load initial data");
-        const data = await res.json();
+  // Load initial chat data
+  const loadChatData = async (personaIdParam?: string) => {
+    try {
+      const url = personaIdParam ? `/api/chat?personaId=${personaIdParam}` : "/api/chat";
+      const res = await fetch(url);
+      if (!res.ok) throw new Error("Failed to load chat data");
+      const data = await res.json();
 
-        if (data.persona) {
-          setPersona(data.persona);
-        }
+      if (data.all_personas) setAllPersonas(data.all_personas);
+      if (data.persona) setPersona(data.persona);
+      if (typeof data.has_gemini_key === "boolean") setHasGeminiKey(data.has_gemini_key);
+      if (data.user_memories) setMemories(data.user_memories);
 
-        if (data.relationship) {
-          setMood(data.relationship.current_mood || "NEUTRAL");
-          setTier(data.relationship.tier || "Acquaintance");
-          setCooldownUntil(data.relationship.cooldown_until || null);
-          setOffenseTier(data.relationship.offense_tier || 0);
+      if (data.relationship) {
+        setMood(data.relationship.current_mood || "NEUTRAL");
+        setTier(data.relationship.tier || "Acquaintance");
+        setCooldownUntil(data.relationship.cooldown_until || null);
+        setOffenseTier(data.relationship.offense_tier || 0);
 
-          if (data.relationship.messages && Array.isArray(data.relationship.messages)) {
+        if (data.relationship.messages && Array.isArray(data.relationship.messages)) {
+          if (data.relationship.messages.length === 0) {
+            setMessages([
+              {
+                role: "assistant",
+                content:
+                  "Hey! What's up? Happy you're here. How has your day been going?",
+                timestamp: new Date(),
+              },
+            ]);
+          } else {
             setMessages(data.relationship.messages);
           }
         }
-
-        if (typeof data.is_locked === "boolean") {
-          setIsLocked(data.is_locked);
-        }
-      } catch (err) {
-        console.error("Error loading chat data:", err);
-      } finally {
-        setInitialLoading(false);
       }
-    }
 
-    fetchInitialData();
+      if (typeof data.is_locked === "boolean") {
+        setIsLocked(data.is_locked);
+      }
+    } catch (err) {
+      console.error("Error loading chat data:", err);
+    } finally {
+      setInitialLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadChatData();
   }, []);
 
   // Cooldown countdown timer
@@ -109,6 +128,7 @@ export default function BestieChatPage() {
         setIsLocked(false);
         setMood("NEUTRAL");
         setOffenseTier(0);
+        setTriggeredReason(null);
         clearInterval(interval);
       } else {
         const hours = Math.floor(diff / (1000 * 60 * 60));
@@ -127,27 +147,60 @@ export default function BestieChatPage() {
     return () => clearInterval(interval);
   }, [cooldownUntil]);
 
+  // Intelligent 30s conversational inactivity check
+  useEffect(() => {
+    const inactivityInterval = setInterval(async () => {
+      if (isLocked || loading || isTyping) return;
+      const elapsed = (Date.now() - lastActivityTimeRef.current) / 1000;
+      if (elapsed >= 32 && elapsed <= 38) {
+        try {
+          const res = await fetch("/api/proactive", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ personaId: persona?.id }),
+          });
+          const data = await res.json();
+          if (data.initiated && data.message) {
+            setIsTyping(true);
+            setTimeout(() => {
+              setIsTyping(false);
+              setMessages((prev) => [...prev, data.message]);
+              lastActivityTimeRef.current = Date.now();
+            }, 1200);
+          }
+        } catch (err) {
+          console.error("Proactive check-in failed:", err);
+        }
+      }
+    }, 5000);
+
+    return () => clearInterval(inactivityInterval);
+  }, [isLocked, loading, isTyping, persona?.id]);
+
   // Toast auto-clear
   useEffect(() => {
     if (toast) {
-      const timer = setTimeout(() => setToast(null), 3500);
+      const timer = setTimeout(() => setToast(null), 4000);
       return () => clearTimeout(timer);
     }
   }, [toast]);
 
-  // Handle Dev Reset
+  // Dev Reset
   const handleDevReset = async () => {
     try {
       setResetting(true);
-      const res = await fetch("/api/dev/reset", { method: "POST" });
+      const res = await fetch("/api/reset", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ personaId: persona?.id }),
+      });
       if (!res.ok) throw new Error("Reset failed");
-      const data = await res.json();
-
       setMood("NEUTRAL");
       setCooldownUntil(null);
       setOffenseTier(0);
       setIsLocked(false);
-      setToast("Dev Reset: Mood set to NEUTRAL, cooldown cleared.");
+      setTriggeredReason(null);
+      setToast("Dev Reset: Mood set to Neutral, cooldown cleared.");
     } catch (err: any) {
       setToast(err.message || "Failed to reset dev state");
     } finally {
@@ -155,28 +208,70 @@ export default function BestieChatPage() {
     }
   };
 
-  // Handle Send Message / Apology
-  const handleSendMessage = async (e: React.FormEvent) => {
+  // Configure Gemini Key
+  const handleSaveApiKey = async (e: React.FormEvent) => {
     e.preventDefault();
-    const text = input.trim();
-    if (!text || loading) return;
+    if (!apiKeyInput.trim()) return;
 
-    // Optimistically append user message
-    const optimisticUserMsg: MessageItem = {
-      role: "user",
-      content: text,
-      timestamp: new Date(),
-    };
+    try {
+      setSavingKey(true);
+      const res = await fetch("/api/dev/set-key", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ apiKey: apiKeyInput.trim() }),
+      });
+      if (!res.ok) throw new Error("Failed to save key");
+      setHasGeminiKey(true);
+      setShowKeyModal(false);
+      setApiKeyInput("");
+      setToast("✨ Gemini API Key connected! Live AI reasoning active.");
+    } catch (err: any) {
+      setToast(err.message || "Failed to save key");
+    } finally {
+      setSavingKey(false);
+    }
+  };
 
-    setMessages((prev) => [...prev, optimisticUserMsg]);
-    setInput("");
+  // Message Reference Quoting
+  const handleStartReply = (msg: MessageItem) => {
+    setReplyingTo(msg);
+    inputRef.current?.focus();
+  };
+
+  const scrollToQuotedMessage = (messageId: string) => {
+    const element = document.getElementById(`msg-${messageId}`);
+    if (element) {
+      element.scrollIntoView({ behavior: "smooth", block: "center" });
+      setHighlightedMessageId(messageId);
+      setTimeout(() => setHighlightedMessageId(null), 1500);
+    }
+  };
+
+  // Outgoing multi-message queue engine
+  const processNextInQueue = async () => {
+    if (isProcessingQueueRef.current || outgoingQueueRef.current.length === 0) {
+      return;
+    }
+
+    isProcessingQueueRef.current = true;
     setLoading(true);
+    setIsTyping(true);
+    lastActivityTimeRef.current = Date.now();
+
+    const batch = [...outgoingQueueRef.current];
+    outgoingQueueRef.current = [];
+    const currentReplyToId = replyingTo?.id || null;
 
     try {
       const res = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message: text }),
+        body: JSON.stringify({
+          messages: batch.length > 1 ? batch : undefined,
+          message: batch.length === 1 ? batch[0] : undefined,
+          replyToId: currentReplyToId,
+          personaId: persona?.id,
+        }),
       });
 
       if (!res.ok) {
@@ -185,16 +280,8 @@ export default function BestieChatPage() {
       }
 
       const data = await res.json();
+      if (typeof data.has_gemini_key === "boolean") setHasGeminiKey(data.has_gemini_key);
 
-      // Append assistant reply
-      const assistantMsg: MessageItem = {
-        role: "assistant",
-        content: data.reply,
-        timestamp: new Date(),
-      };
-      setMessages((prev) => [...prev, assistantMsg]);
-
-      // Update relationship state
       if (data.relationship) {
         setMood(data.relationship.current_mood || "NEUTRAL");
         setTier(data.relationship.tier || "Acquaintance");
@@ -206,319 +293,307 @@ export default function BestieChatPage() {
         setIsLocked(data.is_locked);
       }
 
-      // Show toast if state shifted
-      if (data.is_locked && data.evaluation?.offense_tier > 0) {
-        setToast(`Offense detected (Tier ${data.evaluation.offense_tier}). Emotional cooldown active.`);
-      } else if (data.evaluation?.is_apology && data.evaluation?.apology_sincerity >= 75) {
-        setToast(`Apology accepted (${data.evaluation.apology_sincerity}% sincerity). Mood restored to Neutral.`);
+      if (data.cooldown_reason) {
+        setTriggeredReason(data.cooldown_reason);
+      } else if (data.evaluation?.triggered_quote) {
+        setTriggeredReason(
+          `You said "${data.evaluation.triggered_quote}". That crossed my boundary on ${
+            data.evaluation.triggered_topic || "respect"
+          }.`
+        );
+      } else if (data.evaluation?.triggered_topic) {
+        setTriggeredReason(data.evaluation.triggered_topic);
       }
+
+      if (data.evaluation?.is_apology && data.evaluation?.apology_sincerity >= 50) {
+        setTriggeredReason(null);
+      }
+
+      const incomingReplies: MessageItem[] =
+        Array.isArray(data.replies) && data.replies.length > 0
+          ? data.replies
+          : [{ role: "assistant", content: data.reply, timestamp: new Date() }];
+
+      for (let i = 0; i < incomingReplies.length; i++) {
+        const replyItem = incomingReplies[i];
+        if (i > 0) {
+          setIsTyping(true);
+          await new Promise((r) => setTimeout(r, 600));
+        }
+        setIsTyping(false);
+        setMessages((prev) => [...prev, replyItem]);
+        scrollToBottom();
+      }
+
+      // Sync memories in background
+      setTimeout(() => {
+        fetch(`/api/chat?personaId=${persona?.id}`)
+          .then((r) => r.json())
+          .then((d) => {
+            if (d.user_memories) setMemories(d.user_memories);
+          })
+          .catch(() => {});
+      }, 1000);
     } catch (err: any) {
       setToast(err.message || "Error processing message");
     } finally {
+      isProcessingQueueRef.current = false;
       setLoading(false);
+      setIsTyping(false);
+
+      if (outgoingQueueRef.current.length > 0) {
+        processNextInQueue();
+      }
     }
   };
 
-  const isAngry = mood === "ANGRY";
+  const handleSendMessage = (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const rawText = input.trim();
+    if (!rawText) return;
+
+    const optimisticMessage: MessageItem = {
+      id: `temp-${Date.now()}`,
+      role: "user",
+      content: rawText,
+      timestamp: new Date(),
+      replyToId: replyingTo?.id || null,
+      replyTo: replyingTo
+        ? { id: replyingTo.id || "", content: replyingTo.content, role: replyingTo.role }
+        : null,
+    };
+
+    setMessages((prev) => [...prev, optimisticMessage]);
+    setInput("");
+    setReplyingTo(null);
+    lastActivityTimeRef.current = Date.now();
+
+    outgoingQueueRef.current.push(rawText);
+    processNextInQueue();
+  };
+
+  const handleSendSticker = (stickerKey: string) => {
+    const stickerText = `[STICKER:${stickerKey}]`;
+    const optimisticMessage: MessageItem = {
+      id: `temp-${Date.now()}`,
+      role: "user",
+      content: stickerText,
+      timestamp: new Date(),
+      replyToId: replyingTo?.id || null,
+      replyTo: replyingTo
+        ? { id: replyingTo.id || "", content: replyingTo.content, role: replyingTo.role }
+        : null,
+    };
+
+    setMessages((prev) => [...prev, optimisticMessage]);
+    setReplyingTo(null);
+    lastActivityTimeRef.current = Date.now();
+
+    outgoingQueueRef.current.push(stickerText);
+    processNextInQueue();
+  };
 
   return (
-    <div
-      className={`min-h-screen flex flex-col transition-colors duration-700 ease-in-out ${
-        isAngry
-          ? "bg-gradient-to-br from-red-950 via-zinc-950 to-neutral-950 text-red-50"
-          : "bg-gradient-to-br from-slate-950 via-slate-900 to-sky-950 text-slate-100"
-      }`}
-    >
-      {/* Toast Notification */}
+    <div className="min-h-screen flex items-center justify-center bg-[#0c1317] p-0 md:p-3 font-sans selection:bg-[#00a884] selection:text-white">
+      {/* Toast Alert */}
       {toast && (
-        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 animate-in fade-in slide-in-from-top-4 duration-300">
+        <div className="fixed top-5 left-1/2 -translate-x-1/2 z-50 animate-in fade-in slide-in-from-top-4 duration-300">
           <div
             className={`flex items-center gap-2.5 px-4 py-2.5 rounded-full shadow-2xl backdrop-blur-md text-sm font-medium border ${
-              isAngry
-                ? "bg-red-900/90 text-red-100 border-red-500/50 shadow-red-950/50"
-                : "bg-slate-800/90 text-cyan-200 border-cyan-500/30 shadow-black/50"
+              mood === "ANGRY"
+                ? "bg-red-950/90 text-red-200 border-red-500/50"
+                : "bg-[#1f2c34]/95 text-emerald-200 border-emerald-500/30"
             }`}
           >
-            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            <Sparkles className="w-4 h-4 text-emerald-400 shrink-0" />
             <span>{toast}</span>
           </div>
         </div>
       )}
 
-      {/* Top Navigation & Status Bar */}
-      <header
-        className={`sticky top-0 z-40 backdrop-blur-md border-b transition-colors duration-700 ${
-          isAngry
-            ? "bg-red-950/60 border-red-900/60"
-            : "bg-slate-900/60 border-slate-800/80"
-        }`}
-      >
-        <div className="max-w-4xl mx-auto px-4 py-3.5 flex items-center justify-between">
-          {/* Persona Header Info */}
-          <div className="flex items-center gap-3">
-            <div
-              className={`relative w-10 h-10 rounded-2xl flex items-center justify-center font-bold text-lg shadow-lg transition-all duration-700 ${
-                isAngry
-                  ? "bg-gradient-to-tr from-red-600 to-orange-500 text-white shadow-red-600/30 ring-2 ring-red-500/50"
-                  : "bg-gradient-to-tr from-sky-500 to-indigo-600 text-white shadow-sky-500/20 ring-2 ring-sky-400/30"
-              }`}
-            >
-              <Bot className="w-5 h-5" />
-              {/* Mood Pulse Dot */}
-              <span
-                className={`absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full border-2 border-slate-950 transition-colors duration-700 ${
-                  isAngry
-                    ? "bg-red-500 animate-pulse"
-                    : "bg-emerald-400 shadow-sm shadow-emerald-400"
-                }`}
-              />
-            </div>
+      {/* Main WhatsApp Window Container */}
+      <div className="w-full max-w-4xl h-screen md:h-[94vh] flex flex-col bg-[#111b21] shadow-2xl md:rounded-2xl overflow-hidden border border-[#222e35]">
+        {/* Sector 4 Component 1: ChatHeader */}
+        <ChatHeader
+          persona={persona}
+          allPersonas={allPersonas}
+          onSelectPersona={(p) => {
+            setPersona(p);
+            loadChatData(p.id);
+          }}
+          tier={tier}
+          mood={mood}
+          isTyping={isTyping}
+          isLocked={isLocked}
+          hasGeminiKey={hasGeminiKey}
+          onReset={handleDevReset}
+          resetting={resetting}
+          onOpenMemories={() => setShowMemoryModal(true)}
+          onOpenKeyModal={() => setShowKeyModal(true)}
+          memoriesCount={memories.length}
+        />
 
-            <div>
+        {/* Sector 4 Component 2: MessageList */}
+        <MessageList
+          messages={messages}
+          personaName={persona?.name || "Bestie AI"}
+          isAngry={mood === "ANGRY"}
+          isTyping={isTyping}
+          initialLoading={initialLoading}
+          highlightedMessageId={highlightedMessageId}
+          onStartReply={handleStartReply}
+          onScrollToQuotedMessage={scrollToQuotedMessage}
+          messagesEndRef={messagesEndRef}
+        />
+
+        {/* Sector 4 Component 3: LockoutBanner */}
+        <LockoutBanner
+          isLocked={isLocked}
+          countdown={countdown}
+          triggeredReason={triggeredReason}
+          onQuickApologize={(text) => {
+            setInput(text);
+            inputRef.current?.focus();
+          }}
+          onDevReset={handleDevReset}
+        />
+
+        {/* Sector 4 Component 4: ChatInput */}
+        <ChatInput
+          input={input}
+          setInput={setInput}
+          isLocked={isLocked}
+          loading={loading}
+          replyingTo={replyingTo}
+          onCancelReply={() => setReplyingTo(null)}
+          onSendMessage={handleSendMessage}
+          onSendSticker={handleSendSticker}
+          inputRef={inputRef}
+        />
+      </div>
+
+      {/* Memory Drawer Modal */}
+      {showMemoryModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+          <div className="w-full max-w-md bg-[#111b21] border border-[#2a3942] rounded-2xl p-5 shadow-2xl flex flex-col max-h-[85vh]">
+            <div className="flex items-center justify-between pb-3 border-b border-[#222e35]">
               <div className="flex items-center gap-2">
-                <h1 className="font-semibold text-base tracking-tight text-white">
-                  {persona?.name || "AI-1"}
-                </h1>
-                {/* Relationship Tier Badge (Friendship score is completely hidden) */}
-                <span
-                  className={`text-[11px] font-medium px-2.5 py-0.5 rounded-full border transition-colors duration-700 ${
-                    isAngry
-                      ? "bg-red-900/40 text-red-300 border-red-700/50"
-                      : "bg-sky-950/60 text-sky-300 border-sky-800/40"
-                  }`}
-                >
-                  {tier}
-                </span>
-
-                {/* Mood Badge */}
-                <span
-                  className={`text-[11px] font-semibold px-2 py-0.5 rounded-full flex items-center gap-1 transition-all duration-700 ${
-                    isAngry
-                      ? "bg-red-600 text-white animate-pulse shadow-sm shadow-red-600"
-                      : "bg-emerald-500/10 text-emerald-300 border border-emerald-500/30"
-                  }`}
-                >
-                  {isAngry ? (
-                    <>
-                      <AlertTriangle className="w-3 h-3" />
-                      ANGRY {offenseTier > 0 ? `(Tier ${offenseTier})` : ""}
-                    </>
-                  ) : (
-                    <>
-                      <Sparkles className="w-3 h-3 text-emerald-400" />
-                      NEUTRAL
-                    </>
-                  )}
-                </span>
+                <Brain className="w-5 h-5 text-emerald-400" />
+                <h3 className="text-base font-bold text-[#e9edef]">Learned Memories</h3>
               </div>
-              <p
-                className={`text-xs line-clamp-1 transition-colors duration-700 ${
-                  isAngry ? "text-red-300/80" : "text-slate-400"
-                }`}
-              >
-                {persona?.temperament || "Emotionally adaptive AI companion"}
-              </p>
-            </div>
-          </div>
-
-          {/* Dev Reset Action Button */}
-          <div className="flex items-center gap-2">
-            <button
-              onClick={handleDevReset}
-              disabled={resetting}
-              title="Reset AI mood to Neutral and clear cooldown timer"
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border transition-all duration-300 active:scale-95 ${
-                isAngry
-                  ? "bg-red-900/50 hover:bg-red-800 text-red-200 border-red-700/60 hover:border-red-500 shadow-md shadow-red-950"
-                  : "bg-slate-800/80 hover:bg-slate-700 text-slate-200 border-slate-700 hover:border-slate-500 shadow-sm"
-              }`}
-            >
-              <RotateCcw className={`w-3.5 h-3.5 ${resetting ? "animate-spin" : ""}`} />
-              <span>Dev Reset</span>
-            </button>
-          </div>
-        </div>
-      </header>
-
-      {/* Main Chat Container */}
-      <main className="flex-1 max-w-4xl w-full mx-auto flex flex-col p-4 md:p-6 overflow-hidden">
-        {/* Messages Feed */}
-        <div
-          className={`flex-1 overflow-y-auto space-y-4 pr-1 rounded-2xl p-4 transition-colors duration-700 ${
-            isAngry
-              ? "bg-red-950/20 border border-red-900/40"
-              : "bg-slate-900/30 border border-slate-800/50"
-          }`}
-        >
-          {initialLoading ? (
-            <div className="flex flex-col items-center justify-center h-64 text-slate-400 space-y-2">
-              <div className="w-7 h-7 border-2 border-current border-t-transparent rounded-full animate-spin" />
-              <p className="text-sm">Connecting to Bestie AI memory...</p>
-            </div>
-          ) : messages.length === 0 ? (
-            <div className="flex flex-col items-center justify-center h-64 text-slate-400 text-center px-4">
-              <Bot className="w-10 h-10 mb-2 opacity-40" />
-              <p className="text-base font-medium text-slate-300">
-                Start a conversation with AI-1
-              </p>
-              <p className="text-xs text-slate-500 max-w-sm mt-1">
-                Your companion adapts to your words. Treat them with respect, or watch them enforce healthy emotional boundaries.
-              </p>
-            </div>
-          ) : (
-            messages.map((msg, index) => {
-              const isUser = msg.role === "user";
-              return (
-                <div
-                  key={msg.id || index}
-                  className={`flex gap-3 items-end ${
-                    isUser ? "justify-end" : "justify-start"
-                  }`}
-                >
-                  {!isUser && (
-                    <div
-                      className={`w-7 h-7 rounded-lg flex items-center justify-center text-xs font-bold shrink-0 transition-colors duration-700 ${
-                        isAngry
-                          ? "bg-red-800 text-red-100"
-                          : "bg-sky-700 text-sky-100"
-                      }`}
-                    >
-                      <Bot className="w-4 h-4" />
-                    </div>
-                  )}
-
-                  <div
-                    className={`max-w-[80%] md:max-w-[70%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed shadow-md transition-all duration-500 ${
-                      isUser
-                        ? isAngry
-                          ? "bg-gradient-to-r from-red-600 to-rose-700 text-white rounded-br-sm shadow-red-900/30"
-                          : "bg-gradient-to-r from-sky-600 to-indigo-600 text-white rounded-br-sm shadow-sky-950/40"
-                        : isAngry
-                        ? "bg-red-900/40 border border-red-700/60 text-red-100 rounded-bl-sm backdrop-blur"
-                        : "bg-slate-800/90 border border-slate-700/60 text-slate-100 rounded-bl-sm backdrop-blur"
-                    }`}
-                  >
-                    <p className="whitespace-pre-wrap">{msg.content}</p>
-                  </div>
-
-                  {isUser && (
-                    <div className="w-7 h-7 rounded-lg bg-slate-700/80 flex items-center justify-center text-xs text-slate-300 shrink-0">
-                      <User className="w-4 h-4" />
-                    </div>
-                  )}
-                </div>
-              );
-            })
-          )}
-
-          {loading && (
-            <div className="flex gap-3 items-end justify-start">
-              <div
-                className={`w-7 h-7 rounded-lg flex items-center justify-center text-xs font-bold shrink-0 ${
-                  isAngry ? "bg-red-800 text-red-100" : "bg-sky-700 text-sky-100"
-                }`}
-              >
-                <Bot className="w-4 h-4" />
-              </div>
-              <div
-                className={`rounded-2xl px-4 py-3 rounded-bl-sm text-sm border ${
-                  isAngry
-                    ? "bg-red-900/30 border-red-800 text-red-300"
-                    : "bg-slate-800/60 border-slate-700 text-slate-400"
-                }`}
-              >
-                <div className="flex items-center gap-1.5">
-                  <span className="w-2 h-2 rounded-full bg-current animate-bounce [animation-delay:-0.3s]" />
-                  <span className="w-2 h-2 rounded-full bg-current animate-bounce [animation-delay:-0.15s]" />
-                  <span className="w-2 h-2 rounded-full bg-current animate-bounce" />
-                </div>
-              </div>
-            </div>
-          )}
-
-          <div ref={messagesEndRef} />
-        </div>
-
-        {/* Lockout & Apology Banner */}
-        {isLocked && (
-          <div className="mt-3 p-3.5 rounded-xl border border-red-500/50 bg-red-950/80 text-red-100 shadow-xl shadow-red-950/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-in fade-in duration-500">
-            <div className="flex items-start gap-2.5">
-              <ShieldAlert className="w-5 h-5 text-red-400 shrink-0 mt-0.5 animate-pulse" />
-              <div>
-                <p className="text-xs font-semibold uppercase tracking-wider text-red-300">
-                  Emotional Cooldown Active
-                </p>
-                <p className="text-xs text-red-200/90 mt-0.5">
-                  Normal conversation is blocked. AI-1 will only listen to sincere apologies (sincerity &ge; 75%).
-                </p>
-              </div>
-            </div>
-
-            {countdown && (
-              <div className="flex items-center gap-1.5 self-start sm:self-auto bg-red-900/70 border border-red-600/40 px-3 py-1 rounded-lg text-xs font-mono font-bold tracking-wider text-red-200">
-                <Clock className="w-3.5 h-3.5 text-red-400" />
-                <span>{countdown}</span>
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Message / Apology Input Box */}
-        <form onSubmit={handleSendMessage} className="mt-3">
-          <div
-            className={`relative rounded-2xl border p-1.5 transition-all duration-700 ${
-              isLocked
-                ? "bg-red-950/60 border-red-500/60 shadow-lg shadow-red-950/60 ring-1 ring-red-500/30"
-                : isAngry
-                ? "bg-red-950/40 border-red-800 shadow-md"
-                : "bg-slate-900/80 border-slate-700/80 focus-within:border-sky-500/70 shadow-lg"
-            }`}
-          >
-            <div className="flex items-center gap-2">
-              <input
-                type="text"
-                value={input}
-                onChange={(e) => setInput(e.target.value)}
-                placeholder={
-                  isLocked
-                    ? "Submit a sincere apology to AI-1 (e.g. 'I am truly sorry for...')..."
-                    : "Message AI-1..."
-                }
-                disabled={loading}
-                className={`flex-1 bg-transparent px-3 py-2 text-sm outline-none placeholder:text-xs md:placeholder:text-sm transition-colors ${
-                  isLocked
-                    ? "text-red-100 placeholder:text-red-400/60 font-medium"
-                    : "text-slate-100 placeholder:text-slate-500"
-                }`}
-              />
-
               <button
-                type="submit"
-                disabled={!input.trim() || loading}
-                className={`flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs md:text-sm font-semibold transition-all duration-300 disabled:opacity-40 disabled:cursor-not-allowed ${
-                  isLocked
-                    ? "bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-500 hover:to-rose-500 text-white shadow-md shadow-red-900/40 active:scale-95"
-                    : isAngry
-                    ? "bg-red-700 hover:bg-red-600 text-white active:scale-95"
-                    : "bg-gradient-to-r from-sky-500 to-indigo-600 hover:from-sky-400 hover:to-indigo-500 text-white shadow-md shadow-sky-950 active:scale-95"
-                }`}
+                onClick={() => setShowMemoryModal(false)}
+                className="p-1 rounded-full text-[#8696a0] hover:text-white hover:bg-[#202c33]"
               >
-                {isLocked ? (
-                  <>
-                    <HeartHandshake className="w-4 h-4" />
-                    <span>Apologize</span>
-                  </>
-                ) : (
-                  <>
-                    <Send className="w-4 h-4" />
-                    <span>Send</span>
-                  </>
-                )}
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <p className="text-xs text-[#8696a0] my-3">
+              Routines, preferences, inside jokes, and quirks dynamically remembered by{" "}
+              {persona?.name || "AI-1"}.
+            </p>
+
+            <div className="flex-1 overflow-y-auto space-y-2 pr-1">
+              {memories.length === 0 ? (
+                <div className="text-center py-8 text-sm text-[#8696a0]">
+                  No memories stored yet. Keep chatting to teach the AI facts and inside jokes!
+                </div>
+              ) : (
+                memories.map((m) => (
+                  <div
+                    key={m.id}
+                    className="p-3 rounded-xl bg-[#202c33] border border-[#2a3942] flex flex-col gap-1"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#111b21] text-emerald-400 border border-emerald-500/20">
+                        {m.category}
+                      </span>
+                      <span className="text-[10px] text-[#8696a0]">
+                        Confidence: {Math.round(m.confidence * 100)}%
+                      </span>
+                    </div>
+                    <p className="text-xs text-[#e9edef] mt-0.5">{m.fact}</p>
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div className="pt-3 border-t border-[#222e35] flex justify-end">
+              <button
+                onClick={() => setShowMemoryModal(false)}
+                className="px-4 py-1.5 rounded-xl bg-[#202c33] hover:bg-[#2a3942] text-xs font-semibold text-[#e9edef]"
+              >
+                Close
               </button>
             </div>
           </div>
-        </form>
-      </main>
+        </div>
+      )}
+
+      {/* Gemini API Key Modal */}
+      {showKeyModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+          <div className="w-full max-w-md bg-[#111b21] border border-[#2a3942] rounded-2xl p-5 shadow-2xl">
+            <div className="flex items-center justify-between pb-3 border-b border-[#222e35]">
+              <div className="flex items-center gap-2">
+                <Key className="w-5 h-5 text-emerald-400" />
+                <h3 className="text-base font-bold text-[#e9edef]">Google Gemini API Key</h3>
+              </div>
+              <button
+                onClick={() => setShowKeyModal(false)}
+                className="p-1 rounded-full text-[#8696a0] hover:text-white hover:bg-[#202c33]"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <p className="text-xs text-[#8696a0] my-3 leading-relaxed">
+              Enter your Google AI Studio API key to power live reasoning, sentiment evaluation, and
+              authentic banter.
+            </p>
+
+            <form onSubmit={handleSaveApiKey} className="space-y-4">
+              <input
+                type="password"
+                placeholder="AIzaSy..."
+                value={apiKeyInput}
+                onChange={(e) => setApiKeyInput(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl bg-[#202c33] border border-[#2a3942] text-[#e9edef] placeholder-[#8696a0] text-sm outline-none focus:border-emerald-500"
+              />
+
+              <div className="flex items-center justify-between text-xs">
+                <a
+                  href="https://aistudio.google.com/app/apikey"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-emerald-400 hover:underline flex items-center gap-1"
+                >
+                  <span>Get free key from Google AI Studio</span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowKeyModal(false)}
+                  className="px-4 py-2 rounded-xl text-xs font-semibold text-[#8696a0] hover:text-[#e9edef]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={!apiKeyInput.trim() || savingKey}
+                  className="px-4 py-2 rounded-xl text-xs font-bold bg-[#00a884] hover:bg-[#008f6f] text-white disabled:opacity-50"
+                >
+                  {savingKey ? "Saving..." : "Connect Key"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

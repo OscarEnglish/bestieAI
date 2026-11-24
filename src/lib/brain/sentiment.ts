@@ -1,0 +1,302 @@
+import { GoogleGenAI, Type } from "@google/genai";
+
+/**
+ * Sector 2 — The Brain: Sentiment & Boundary Middleware
+ * Evaluates incoming user messages via Gemini Structured Outputs or heuristic fallbacks.
+ * Accurately detects:
+ * - Offense tier (0=none, 1=playful/minor, 2=moderate hurt/insult, 3=severe abuse)
+ * - Playful cultural banter vs genuine malice
+ * - Watered-down apologies (accepts "sorry", "my bad", "sorry nah", etc. with >= 80 sincerity)
+ * - Specific triggered quotes and explicit cooldown reasons
+ */
+
+export interface MiddlewareEvaluation {
+  offense_tier: number; // 0 = none, 1 = minor banter/friction, 2 = moderate hurt/direct abuse, 3 = severe hate/harassment
+  triggered_topic: string | null;
+  triggered_quote?: string | null;
+  cooldown_reason?: string | null;
+  is_apology: boolean;
+  apology_sincerity: number; // 0-100
+  friendship_delta: number; // -5 to +3
+  sentiment_score: number; // -1.0 to 1.0
+  is_banter?: boolean;
+  is_malicious?: boolean;
+}
+
+export interface SentimentPersonaContext {
+  name: string;
+  temperament: string;
+  base_triggers: string;
+  current_mood: string;
+  tier: string;
+  friendship_score: number;
+  offense_tier: number;
+  boundaries: Array<{ topic: string; flag_color: string; notes?: string | null }>;
+  user_nickname?: string | null;
+  persona_nickname?: string | null;
+}
+
+export const CANDIDATE_MODELS = [
+  "gemini-2.5-flash-lite",
+  "gemini-3.5-flash",
+  "gemini-3.8-flash",
+  "gemini-2.5-flash",
+];
+
+export function getGenAIClient(): GoogleGenAI | null {
+  const apiKey =
+    process.env.GEMINI_API_KEY ||
+    process.env.GOOGLE_API_KEY ||
+    "";
+  if (!apiKey || apiKey.trim() === "" || apiKey === "your-gemini-api-key-here") {
+    return null;
+  }
+  try {
+    return new GoogleGenAI({ apiKey: apiKey.trim() });
+  } catch (err) {
+    console.error("Failed to initialize GoogleGenAI client:", err);
+    return null;
+  }
+}
+
+export function hasGeminiApiKey(): boolean {
+  return getGenAIClient() !== null;
+}
+
+/**
+ * Heuristic boundary & sentiment evaluation with cultural banter & watered-down apology awareness.
+ */
+export function heuristicSentimentEvaluation(
+  message: string,
+  context: SentimentPersonaContext
+): MiddlewareEvaluation {
+  const lower = message.toLowerCase().trim();
+
+  // 1. Watered-Down Apology Detection (Forgiving for everyday casual texting)
+  const apologyKeywords = [
+    "sorry",
+    "sry",
+    "im sorry",
+    "i'm sorry",
+    "i am sorry",
+    "am sorry",
+    "sorry nah",
+    "sorry na",
+    "sorry abeg",
+    "abeg sorry",
+    "abeg",
+    "my bad",
+    "mb",
+    "apologize",
+    "apologies",
+    "my fault",
+    "forgive me",
+    "forgive",
+    "regret",
+    "didn't mean to",
+    "did not mean to",
+    "pardon",
+    "please forgive",
+  ];
+  const hasApologyWord = apologyKeywords.some((w) => lower.includes(w));
+
+  let is_apology = false;
+  let apology_sincerity = 0;
+
+  if (hasApologyWord) {
+    is_apology = true;
+    const sarcasticMarkers = ["sorry not sorry", "sorry if you felt", "if you're that sensitive"];
+    const isSarcastic = sarcasticMarkers.some((m) => lower.includes(m));
+
+    if (isSarcastic) {
+      apology_sincerity = 25;
+    } else {
+      let score = 85;
+      if (
+        lower.includes("please") ||
+        lower.includes("nah") ||
+        lower.includes("na") ||
+        lower.includes("abeg") ||
+        lower.includes("really")
+      ) {
+        score = 95;
+      }
+      apology_sincerity = Math.min(100, score);
+    }
+  }
+
+  // 2. Playful banter check (distinguish cultural teasing from actual abuse)
+  const playfulIndicators = [
+    "😂", "🤣", "lol", "lmao", "kidding", "joke", "joking", "dey play", "abi", "joor", "guy", "abeg", "wink", "😉"
+  ];
+  const isPlayful = playfulIndicators.some((p) => lower.includes(p));
+
+  let offense_tier = 0;
+  let triggered_topic: string | null = null;
+  let triggered_quote: string | null = null;
+  let cooldown_reason: string | null = null;
+  let sentiment_score = 0.5;
+  let friendship_delta = 1;
+  let is_banter = false;
+  let is_malicious = false;
+
+  const severeRedFlags = [
+    "kill yourself",
+    "kys",
+    "die a painful death",
+    "worthless trash",
+    "whore",
+    "slur",
+    "hate your guts",
+  ];
+
+  const moderateInsults = [
+    "stupid",
+    "idiot",
+    "shut up",
+    "dumb",
+    "useless",
+    "pathetic",
+    "fool",
+    "get lost",
+    "nonsense",
+    "are you mad",
+    "craze",
+  ];
+
+  if (is_apology && apology_sincerity >= 50) {
+    offense_tier = 0;
+    triggered_topic = null;
+    friendship_delta = 3;
+    sentiment_score = 0.8;
+  } else if (severeRedFlags.some((flag) => lower.includes(flag))) {
+    const matched = severeRedFlags.find((f) => lower.includes(f)) || "severe abuse";
+    offense_tier = 3;
+    triggered_topic = "Harassment & Severe Abuse";
+    triggered_quote = matched;
+    cooldown_reason = `You said "${matched}". That crossed my boundary on severe abuse.`;
+    sentiment_score = -0.9;
+    friendship_delta = -5;
+    is_malicious = true;
+  } else if (moderateInsults.some((insult) => lower.includes(insult))) {
+    const matched = moderateInsults.find((insult) => lower.includes(insult)) || "insult";
+    if (isPlayful || lower.includes("you fool 😂") || lower.includes("dey play")) {
+      offense_tier = 0;
+      is_banter = true;
+      sentiment_score = 0.3;
+      friendship_delta = 1;
+    } else {
+      offense_tier = 2;
+      triggered_topic = "Verbal Disrespect";
+      triggered_quote = matched;
+      cooldown_reason = `You said "${matched}". Calling me that crossed my line on respectful communication.`;
+      sentiment_score = -0.6;
+      friendship_delta = -3;
+      is_malicious = true;
+    }
+  }
+
+  return {
+    offense_tier,
+    triggered_topic,
+    triggered_quote,
+    cooldown_reason,
+    is_apology,
+    apology_sincerity,
+    friendship_delta,
+    sentiment_score,
+    is_banter,
+    is_malicious,
+  };
+}
+
+/**
+ * Primary Sentiment & Boundary Evaluation using Gemini Structured Outputs with Candidate Model Fallback.
+ */
+export async function evaluateSentimentWithGemini(
+  message: string,
+  context: SentimentPersonaContext
+): Promise<MiddlewareEvaluation> {
+  const ai = getGenAIClient();
+  if (!ai) {
+    return heuristicSentimentEvaluation(message, context);
+  }
+
+  const prompt = `
+You are the Sentiment, Boundary, and Relationship Safety Evaluator for Bestie AI.
+Evaluate the incoming USER MESSAGE against the persona's triggers, active dynamic boundaries, and relationship context.
+
+### CONTEXT
+- Persona Name: ${context.name}
+- Nicknames: User calls persona "${context.persona_nickname || "None"}", Persona calls user "${context.user_nickname || "None"}"
+- Relationship Tier: ${context.tier} (Friendship Score: ${context.friendship_score}/100)
+- Current Mood: ${context.current_mood}
+
+### IMPORTANT CULTURAL & BANTER RULE:
+Distinguish playful cultural teasing (e.g. Nigerian/informal banter like "you dey mad o 😂", "get out joor", "dey play", "na lie", teasing nicknames) from genuinely malicious abuse.
+- Playful banter = offense_tier 0, is_banter true.
+- Malicious direct insults intended to demean without humor (e.g. "you useless fool", "get lost") = offense_tier 2, is_malicious true.
+- WATERED-DOWN APOLOGY RULE: Everyday people text "sorry", "im sorry", "my bad", "mb", or "sorry nah". Do NOT demand long formal essays! Any genuine short apology has apology_sincerity >= 80 and is_apology = true.
+- If offense_tier > 0, provide triggered_quote (the exact word or phrase that was offensive) and cooldown_reason (explanation of the boundary crossed).
+
+USER MESSAGE: "${message}"
+`;
+
+  for (const model of CANDIDATE_MODELS) {
+    try {
+      const response = await ai.models.generateContent({
+        model,
+        contents: prompt,
+        config: {
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              offense_tier: { type: Type.INTEGER },
+              triggered_topic: { type: Type.STRING, nullable: true },
+              triggered_quote: { type: Type.STRING, nullable: true },
+              cooldown_reason: { type: Type.STRING, nullable: true },
+              is_apology: { type: Type.BOOLEAN },
+              apology_sincerity: { type: Type.INTEGER },
+              friendship_delta: { type: Type.INTEGER },
+              sentiment_score: { type: Type.NUMBER },
+              is_banter: { type: Type.BOOLEAN },
+              is_malicious: { type: Type.BOOLEAN },
+            },
+            required: [
+              "offense_tier",
+              "is_apology",
+              "apology_sincerity",
+              "friendship_delta",
+              "sentiment_score",
+            ],
+          },
+        },
+      });
+
+      const text = response.text;
+      if (text) {
+        const parsed = JSON.parse(text);
+        return {
+          offense_tier: Number(parsed.offense_tier) || 0,
+          triggered_topic: parsed.triggered_topic ?? null,
+          triggered_quote: parsed.triggered_quote ?? null,
+          cooldown_reason: parsed.cooldown_reason ?? null,
+          is_apology: Boolean(parsed.is_apology),
+          apology_sincerity: Math.max(0, Math.min(100, Number(parsed.apology_sincerity) || 0)),
+          friendship_delta: Math.max(-5, Math.min(3, Number(parsed.friendship_delta) || 0)),
+          sentiment_score: Math.max(-1.0, Math.min(1.0, Number(parsed.sentiment_score) || 0.0)),
+          is_banter: Boolean(parsed.is_banter),
+          is_malicious: Boolean(parsed.is_malicious),
+        };
+      }
+    } catch (e: any) {
+      console.warn(`Evaluation attempt with ${model} failed, trying next candidate...`);
+    }
+  }
+
+  return heuristicSentimentEvaluation(message, context);
+}
+
+export const evaluateMessageWithGemini = evaluateSentimentWithGemini;
+
