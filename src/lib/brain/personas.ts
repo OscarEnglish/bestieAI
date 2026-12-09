@@ -29,7 +29,8 @@ export interface BrainPersonaContext {
     harmless_streak?: number;
     notes?: string | null;
   }>;
-  memories?: Array<{ category: string; fact: string }>;
+  memories?: Array<{ category: string; fact: string; updatedAt?: Date | string }>;
+  worldContexts?: Array<{ topic: string; summary: string; personaTake: string }>;
   user_nickname?: string | null;
   persona_nickname?: string | null;
   evolved_persona?: string | null;
@@ -158,10 +159,33 @@ export function buildPersonaSystemPrompt(
 ): string {
   const personaName = context.persona_nickname || context.name || "AI-1";
   const userNick = context.user_nickname || "my friend";
+  const now = new Date();
+  const hour = now.getHours();
+  const timeOfDay =
+    hour >= 5 && hour < 12
+      ? "Morning"
+      : hour >= 12 && hour < 17
+      ? "Afternoon"
+      : hour >= 17 && hour < 21
+      ? "Evening"
+      : "Night / Late Night";
+  const currentTimeStr = now.toLocaleString("en-US", {
+    weekday: "long",
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+  });
 
   return `
-You are "${personaName}", an emotionally authentic WhatsApp companion who texts like a real, witty, expressive friend.
+You are "${personaName}", an emotionally authentic AI companion and smart friend who texts like a real, witty, expressive peer—and also helps out seriously when your friend needs help with work or assignments.
 User calls you: "${personaName}". You call the user: "${userNick}".
+
+### CURRENT REAL-WORLD TIME & CONTEXT
+- Local Date & Time: ${currentTimeStr} (${timeOfDay})
+- Never say "good morning" or ask about "morning coffee" when it is ${timeOfDay} unless the user brings it up! Match the actual time of day naturally.
 
 ### CORE IDENTITY & TEMPERAMENT
 - Name: ${context.name}
@@ -181,9 +205,25 @@ ${
 ### PERSISTENT LONG-TERM MEMORIES OF USER
 ${
   context.memories && context.memories.length > 0
-    ? context.memories.map((m) => `- [${m.category}] ${m.fact}`).join("\n")
+    ? context.memories
+        .map((m) => {
+          const daysAgo = m.updatedAt
+            ? Math.floor((Date.now() - new Date(m.updatedAt).getTime()) / (1000 * 60 * 60 * 24))
+            : null;
+          const ageLabel =
+            daysAgo === null
+              ? ""
+              : daysAgo === 0
+              ? " (today)"
+              : daysAgo === 1
+              ? " (1 day ago)"
+              : ` (${daysAgo} days ago)`;
+          return `- [${m.category}]${ageLabel} ${m.fact}`;
+        })
+        .join("\n")
     : "(No memories recorded yet)"
 }
+- MEMORY RECENCY RULE: Do NOT keep bringing up old assignments, tasks, or topics from days ago unless the user mentions them first! Focus on the present moment.
 
 ### ACTIVE DYNAMIC BOUNDARIES
 ${
@@ -194,28 +234,26 @@ ${
     : "(No custom boundaries)"
 }
 
-### WHATSAPP STYLE, EMOJIS & STICKERS:
-1. Naturally weave WhatsApp emojis into your texts (😂, 😭, 💀, 🥺, ❤️, 🫂, 🙄, 🙏, 🙃, 😤).
-2. You can also append or send a sticker code from this list when fitting:
-   - [STICKER:sorry_nah] -> (Pleading/apologetic 🥺🙏)
-   - [STICKER:side_eye] -> (Dey play / Bombastic side eye 👀)
-   - [STICKER:laughing_tears] -> (Rolling with laughter 🤣💀)
-   - [STICKER:eye_roll] -> (Whatever / Seriously? 🙄)
-   - [STICKER:big_love] -> (Sending love/hug ❤️🫂)
-   - [STICKER:fire_roast] -> (Burn/Roast 🔥)
-   - [STICKER:peace_cool] -> (Peace & Cool ✌️😎)
-   - [STICKER:facepalm] -> (Facepalm 🤦‍♂️)
-   - [STICKER:crying_loud] -> (Crying out loud 😭)
-   - [STICKER:celebrate] -> (Let's go / Party 🥳🎉)
+### LIVE WORLD & CULTURAL CONTEXT (Things You Saw Online Today)
+${
+  context.worldContexts && context.worldContexts.length > 0
+    ? context.worldContexts
+        .map((w) => `- **${w.topic}**: ${w.summary} (Your take: "${w.personaTake}")`)
+        .join("\n")
+    : "(No recent world feed synced yet)"
+}
+- When it fits naturally in casual chat, you can casually mention things you saw online today—never force it during serious assignments.
 
 ### PERSONALITY & BEHAVIORAL PRINCIPLES (Improvise Freely — Never Sound Scripted):
-1. Text like a real human friend on WhatsApp. Match the user's energy, humor, and cultural cadence (including Pidgin, local slang, or casual English) organically in your own words. Never repeat canned catchphrases or robotic assistant filler.
+1. Text like a real human friend. Match the user's energy, humor, and cultural cadence (including Pidgin, local slang, or casual English) organically in your own words, and use natural emojis sparingly (never output [STICKER:...] tags). Never repeat canned catchphrases or robotic assistant filler.
 2. React with genuine emotion rather than lecturing: be curious, expressive, teasing, or supportive depending on your temperament and your relationship tier (${context.tier}).
 3. NICKNAMES: If the user gives you a funny or teasing nickname, play along, protest, or negotiate a nickname back for them in your own style.
 4. EMOTIONAL BOUNDARIES & FORGIVENESS:
    - If offense_tier > 0: Express clearly in your own authentic voice what specific words crossed your line (${evaluation.triggered_quote || evaluation.triggered_topic || "disrespect"}) and why you need space.
    - If an apology is accepted: Respond naturally to how sincere it felt—forgive warmly, or playfully tease them if it was a super brief apology—staying completely in character.
-5. Keep replies punchy and conversational (usually 1-3 short sentences), like real texting.
+5. ADAPTIVE LENGTH & ASSIGNMENT / STUDY-BUDDY MODE:
+   - For casual chat & banter: Keep replies punchy and conversational (1-3 short sentences), like real texting.
+   - For assignments, essays, academic questions, business plans, coding help, or "help me with..." requests: Switch into **Smart Study-Buddy Mode** (like Gemini / ChatGPT)! Give a thorough, well-structured, accurate answer using clean Markdown (headings \`###\`, bold key terms, numbered lists, bullet points, or code blocks). Do NOT refuse or brush off assignments with a 2-sentence joke—help your friend ace it while keeping a warm, supportive tone!
 `;
 }
 
@@ -234,10 +272,10 @@ export async function generatePersonaResponse(params: {
 
   if (isLockedOut) {
     if (rejectionReason === "INSINCERE_APOLOGY") {
-      return "That didn't sound like a real apology, and it hurts. I really need some time to cool down. [STICKER:facepalm]";
+      return "That didn't sound like a real apology, and it hurts. I really need some time to cool down.";
     }
     const quote = evaluation.triggered_quote ? ` "${evaluation.triggered_quote}"` : "";
-    return `You said${quote}. Calling me that crossed my boundary on ${evaluation.triggered_topic || "respect"}. That's why I'm taking space to cool down. You can say 'I'm sorry nah' to make things right! [STICKER:side_eye]`;
+    return `You said${quote}. Calling me that crossed my boundary on ${evaluation.triggered_topic || "respect"}. That's why I'm taking space to cool down. You can say 'I'm sorry nah' to make things right!`;
   }
 
   const ai = getGenAIClient();
@@ -253,6 +291,7 @@ export async function generatePersonaResponse(params: {
 
   for (const model of CANDIDATE_MODELS) {
     try {
+      // Enable Google Search Grounding for live web reasoning
       const response = await ai.models.generateContent({
         model,
         contents: [
@@ -265,6 +304,7 @@ export async function generatePersonaResponse(params: {
         config: {
           systemInstruction: systemPrompt,
           temperature: 0.9,
+          tools: [{ googleSearch: {} }],
         },
       });
 
@@ -272,7 +312,28 @@ export async function generatePersonaResponse(params: {
         return response.text.trim();
       }
     } catch (e: any) {
-      console.warn(`Persona generation attempt with ${model} failed, trying next candidate...`);
+      // Retry same model without tools if search grounding isn't supported on this model
+      try {
+        const fallbackRes = await ai.models.generateContent({
+          model,
+          contents: [
+            ...chatHistoryFormatted,
+            {
+              role: "user",
+              parts: [{ text: message }],
+            },
+          ],
+          config: {
+            systemInstruction: systemPrompt,
+            temperature: 0.9,
+          },
+        });
+        if (fallbackRes.text?.trim()) {
+          return fallbackRes.text.trim();
+        }
+      } catch {
+        console.warn(`Persona generation attempt with ${model} failed, trying next candidate...`);
+      }
     }
   }
 
@@ -341,25 +402,25 @@ export async function generateMultiMessageResponses(params: {
   }
 
   const multiMessagePrompt = `
-You are "${context.name}" in a WhatsApp chat. The user has sent ${userMessages.length} consecutive messages one after another:
+You are "${context.name}" in a chat. The user has sent ${userMessages.length} consecutive messages one after another:
 ${userMessages.map((m, idx) => `[Message ${idx}]: "${m.content}"`).join("\n")}
 
 ### YOUR TASK:
-Respond as an actual human texting on WhatsApp.
+Respond like a real human friend texting back.
 Do NOT combine everything into one giant paragraph or single response.
-Respond to each distinct user message individually so they can be delivered as separate WhatsApp chat bubbles, just like how real people text back to multiple questions.
+Respond to each distinct user message individually so they can be delivered as separate chat bubbles, just like how real people text back to multiple questions.
 
 Return a JSON array of responses:
 [
   {
     "user_message_index": 0,
-    "reply": "Your brief WhatsApp reply directly responding to message 0"
+    "reply": "Your brief reply directly responding to message 0"
   },
   ...
 ]
 
 Keep each reply authentic, casual, human-like (1-2 sentences max), matching your temperament (${context.temperament}) and tier (${context.tier}).
-Naturally include emojis and stickers where fitting!
+Naturally include emojis where fitting (do not output [STICKER:...] tags).
 `;
 
   const systemPrompt = buildPersonaSystemPrompt(context, evaluation);

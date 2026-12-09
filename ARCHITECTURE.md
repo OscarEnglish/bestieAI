@@ -14,16 +14,22 @@ bestie-ai/
 │
 ├── src/
 │   ├── lib/
-│   │   ├── db/                 # [Sector 1] Database & Persistence
+│   │   ├── db/                 # [Sector 1] Database & Persistence (PostgreSQL)
 │   │   │   ├── client.ts       # Singleton Prisma client instance
-│   │   │   └── queries.ts      # Reusable DB helpers (Relationship, Memories, Boundaries, Messages)
+│   │   │   └── queries.ts      # Multi-user DB helpers & ensureUserInitialized
+│   │   │
+│   │   ├── supabase/           # [Auth Sector] Supabase SSR & Browser Clients
+│   │   │   ├── client.ts       # Browser Supabase client
+│   │   │   └── server.ts       # Cookie-based server client & getAuthenticatedAppUser
 │   │   │
 │   │   ├── brain/              # [Sector 2] The Brain
 │   │   │   ├── sentiment.ts    # Gemini Structured Output evaluation, banter & apology detection
 │   │   │   ├── stateMachine.ts # Cooldown timers, mood transitions, tier math, Fluid Calibration
 │   │   │   ├── memory.ts       # Bidirectional memory (Learn facts/routines & unlearn contradictions)
-│   │   │   ├── personas.ts     # AI-1 & AI-2 profiles, WhatsApp stickers, multi-replies, 30s check-in
-│   │   │   └── index.ts        # processUserTurn & processProactiveCheck entry points
+│   │   │   ├── personas.ts     # AI-1 & AI-2 profiles, Study-Buddy mode, multi-replies
+│   │   │   ├── autonomy.ts     # Stage 4: SILENCE/ROUTINE proactive engine & Tier 1 overreaction apology
+│   │   │   ├── worldFeed.ts    # Stage 5: Live Google Search cultural ingestion & organic boundary seeding
+│   │   │   └── index.ts        # processUserTurn, processProactiveCheck, autonomy & worldFeed exports
 │   │   │
 │   │   ├── gemini.ts           # Backward compatibility & Gemini client config
 │   │   ├── memory.ts           # Re-exports Sector 2 memory engine
@@ -34,18 +40,25 @@ bestie-ai/
 │   │   ├── api/                # [Sector 3] API Gateways (Thin)
 │   │   │   ├── chat/route.ts   # Chat gateway (validates input -> calls Brain)
 │   │   │   ├── reset/route.ts  # Dev Reset gateway (clears cooldown & resets mood)
-│   │   │   ├── proactive/route.ts # 30s conversational inactivity check gateway
+│   │   │   ├── proactive/route.ts # Stage 4: SILENCE | ROUTINE | COOLDOWN_CHECK gateway
+│   │   │   ├── world-sync/route.ts # Stage 5: Live cultural ingestion gateway
+│   │   │   ├── admin/telemetry/route.ts # Stage 4: Creator telemetry JSON endpoint
 │   │   │   └── dev/            # Backward compatible dev tools
 │   │   │
+│   │   ├── admin/page.tsx      # [Sector 4] Stage 4 Creator Telemetry Dashboard (ADMIN_EMAIL gated)
+│   │   ├── login/page.tsx      # [Sector 4] Supabase Email + Password Sign-In / Sign-Up
 │   │   ├── layout.tsx          # Root layout & fonts
-│   │   └── page.tsx            # [Sector 4] Main WhatsApp interface coordinator
+│   │   └── page.tsx            # [Sector 4] ChatGPT-style interface coordinator & 45s silence detector
+│   │
+│   ├── middleware.ts           # [Auth Sector] Session refresh & route protection (/ and /admin)
 │   │
 │   └── components/
 │       └── chat/               # [Sector 4] Visual Interface
-│           ├── ChatHeader.tsx  # Persona dropdown switcher, hidden-score tier badge & tools
-│           ├── MessageList.tsx # WhatsApp bubbles, quoted reply cards, timestamps & stickers
+│           ├── themes.ts       # 4 chat wallpaper themes + Twemoji SVG helper
+│           ├── ChatHeader.tsx  # Persona switcher, theme picker, Routine Check-In & Admin link
+│           ├── MessageList.tsx # Centered Markdown chat bubbles, reply cards & stickers
 │           ├── LockoutBanner.tsx # Live anger countdown, explicit reason & 1-click apology
-│           └── ChatInput.tsx   # Normal chat vs Red-UI Apology mode, Emojis & Stickers tray
+│           └── ChatInput.tsx   # Categorized/searchable Twemoji picker & pill input bar
 │
 └── ARCHITECTURE.md             # This reference guide
 ```
@@ -64,6 +77,7 @@ bestie-ai/
     * `RelationshipState`: Tracks `friendship_score` (0-100), `tier`, `current_mood` (`NEUTRAL` / `ANGRY`), `cooldown_until`, and `offense_tier`.
     * `DynamicBoundary`: Dynamic boundary rules with `interaction_count` and `harmless_streak` for flag evolution.
     * `UserMemory`: Persistent long-term memory store (`ROUTINE`, `PREFERENCE`, `INSIDE_JOKE`, `QUIRK`).
+    * `WorldContext`: *(Stage 5)* Stores ingested real-world trending topics, summaries, `personaTake`, and optional `culturalTrigger` per persona.
     * `Message`: Chat history with `replyToId` self-relation for message quoting.
   * [`src/lib/db/client.ts`](file:///c:/Users/Oscar%20English/Desktop/bestie%20AI/src/lib/db/client.ts): Singleton Prisma client ensuring safe database connections across hot-reloads.
   * [`src/lib/db/queries.ts`](file:///c:/Users/Oscar%20English/Desktop/bestie%20AI/src/lib/db/queries.ts): Centralized database access functions:
@@ -106,8 +120,13 @@ bestie-ai/
     * WhatsApp sticker tag injection (`[STICKER:sorry_nah]`, `[STICKER:side_eye]`, `[STICKER:fire_roast]`, etc.).
     * WhatsApp-style independent multi-message response generation.
     * Intelligent 30-second conversational inactivity initiation (follow-up on current topic, memory callback, or meaningful question).
+  * [`autonomy.ts`](file:///c:/Users/Oscar%20English/Desktop/bestie%20AI/src/lib/brain/autonomy.ts) *(Stage 4)*:
+    * `generateProactiveMessage(personaId, trigger: 'SILENCE' | 'ROUTINE')`: Generates unprompted check-ins using `UserMemory` (nicknames/inside jokes for `SILENCE`, local-time-aware routines for `ROUTINE`).
+    * `checkOverreactionApology(personaId)`: When a Tier 1 cooldown expires naturally without a user apology and `friendship_score >= 40`, resets mood to `NEUTRAL` and saves a vulnerable follow-up apology.
+  * [`worldFeed.ts`](file:///c:/Users/Oscar%20English/Desktop/bestie%20AI/src/lib/brain/worldFeed.ts) *(Stage 5)*:
+    * `syncPersonaWorldContext(personaId)`: Uses `@google/genai` with Grounding with Google Search (`tools: [{ googleSearch: {} }]`) to ingest 2–3 trending Nigerian/global youth culture topics, generate each persona's authentic take, and optionally seed organic `YELLOW` or `ORANGE` `DynamicBoundary` entries.
   * [`index.ts`](file:///c:/Users/Oscar%20English/Desktop/bestie%20AI/src/lib/brain/index.ts):
-    * Unified orchestrator exporting `processUserTurn` and `processProactiveCheck`.
+    * Unified orchestrator exporting `processUserTurn`, `processProactiveCheck`, and Stage 4 autonomy functions.
 
 ---
 
@@ -123,7 +142,11 @@ bestie-ai/
   * [`/api/reset`](file:///c:/Users/Oscar%20English/Desktop/bestie%20AI/src/app/api/reset/route.ts):
     * `POST`: Instantly clears cooldown and resets mood to `NEUTRAL` for developer testing.
   * [`/api/proactive`](file:///c:/Users/Oscar%20English/Desktop/bestie%20AI/src/app/api/proactive/route.ts):
-    * `POST`: Triggers an intelligent check for 30s conversational silence and returns an organic conversation starter.
+    * `POST`: Validates `personaId` and `trigger` (`SILENCE` | `ROUTINE` | `COOLDOWN_CHECK`), delegates to `src/lib/brain/autonomy.ts`, and returns the new message and updated state.
+  * [`/api/world-sync`](file:///c:/Users/Oscar%20English/Desktop/bestie%20AI/src/app/api/world-sync/route.ts):
+    * `POST`: Triggers `syncPersonaWorldContext(personaId)` and returns newly absorbed cultural topics and seeded boundaries.
+  * [`/api/admin/telemetry`](file:///c:/Users/Oscar%20English/Desktop/bestie%20AI/src/app/api/admin/telemetry/route.ts):
+    * `GET`: Returns live creator telemetry (hidden `friendship_score`, tiers, moods, cooldowns, `DynamicBoundary` streaks, and `UserMemory` log).
 
 ---
 

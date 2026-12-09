@@ -6,8 +6,9 @@ generator client {
 }
 
 datasource db {
-  provider = "sqlite"
-  url      = env("DATABASE_URL")
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
 }
 
 enum Mood {
@@ -31,8 +32,8 @@ enum MemoryCategory {
 }
 
 model User {
-  id                 String              @id @default(cuid())
-  email              String?             @unique
+  id                 String              @id // Matches Supabase auth.users UUID
+  email              String              @unique
   name               String?
   createdAt          DateTime            @default(now())
   updatedAt          DateTime            @updatedAt
@@ -66,6 +67,21 @@ model Persona {
 
   relationshipStates RelationshipState[]
   messages           Message[]
+  worldContexts      WorldContext[]
+}
+
+model WorldContext {
+  id              String   @id @default(cuid())
+  personaId       String
+  topic           String
+  summary         String
+  personaTake     String
+  culturalTrigger String?
+  createdAt       DateTime @default(now())
+
+  persona         Persona  @relation(fields: [personaId], references: [id], onDelete: Cascade)
+
+  @@index([personaId, createdAt])
 }
 
 model RelationshipState {

@@ -1,22 +1,25 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getOrCreateDefaultUser, resetRelationshipCooldown } from "@/lib/db/queries";
+import { resetRelationshipCooldown } from "@/lib/db/queries";
+import { getAuthenticatedAppUser } from "@/lib/supabase/server";
 
 /**
  * Sector 3 — API Gateways: Dev Reset Gateway
- * Clears anger cooldowns, resets mood to NEUTRAL, and restores chat privileges.
+ * Clears anger cooldowns and resets mood to NEUTRAL for the authenticated user.
  */
 export async function POST(req: NextRequest) {
   try {
+    const authUser = await getAuthenticatedAppUser();
+    if (!authUser) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
     let personaId: string | undefined;
-    let userId: string | undefined;
     try {
       const body = await req.json();
       personaId = body?.personaId;
-      userId = body?.userId;
     } catch {}
 
-    const user = await getOrCreateDefaultUser(userId);
-    await resetRelationshipCooldown(user.id, personaId);
+    await resetRelationshipCooldown(authUser.id, personaId);
 
     return NextResponse.json({
       success: true,

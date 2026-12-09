@@ -11,20 +11,145 @@ import { Mood, FlagColor, MemoryCategory } from "@prisma/client";
 // USER QUERIES
 // ==========================================
 
-export async function getOrCreateDefaultUser(userId?: string) {
+export async function getOrCreateDefaultUser(userId?: string, email?: string | null) {
   if (userId) {
     const existing = await prisma.user.findUnique({ where: { id: userId } });
     if (existing) return existing;
+    return ensureUserInitialized(userId, email);
   }
   const firstUser = await prisma.user.findFirst();
   if (firstUser) return firstUser;
 
-  return prisma.user.create({
-    data: {
-      name: "Test User",
-      email: "testuser@bestie.ai",
+  return ensureUserInitialized("default-fallback-user", "testuser@bestie.ai");
+}
+
+/**
+ * Sector 1 — Multi-User Initializer (Supabase Auth UUID -> User, RelationshipState & Boundaries)
+ * Automatically creates a User record, default RelationshipState (Stranger, score 10),
+ * and initial DynamicBoundary records for both AI-1 and AI-2 on first login.
+ */
+export async function ensureUserInitialized(userId: string, email?: string | null) {
+  const normalizedEmail = email?.trim() || `${userId}@bestie.ai`;
+  const displayName = normalizedEmail.includes("@")
+    ? normalizedEmail.split("@")[0]
+    : "Friend";
+
+  // 1. Upsert User by Supabase auth.users UUID
+  const user = await prisma.user.upsert({
+    where: { id: userId },
+    update: email ? { email: normalizedEmail } : {},
+    create: {
+      id: userId,
+      email: normalizedEmail,
+      name: displayName,
     },
   });
+
+  // 2. Ensure AI-1 and AI-2 personas exist
+  const persona1 = await getPersonaByIdOrName("AI-1");
+  let persona2 = await prisma.persona.findFirst({ where: { name: "AI-2" } });
+  if (!persona2) {
+    persona2 = await prisma.persona.create({
+      data: {
+        name: "AI-2",
+        temperament:
+          "Sarcastic, thick-skinned, dry, loves dark banter and witty roasts, but has a strict zero-tolerance Red Flag against dishonesty, manipulation, and broken promises.",
+        base_triggers: JSON.stringify([
+          { trigger: "Dishonesty, lying, or gaslighting", severity: "HIGH", default_flag: "RED" },
+          { trigger: "Manipulation or broken promises", severity: "HIGH", default_flag: "RED" },
+          { trigger: "Playful roasting & dark banter", severity: "LOW", default_flag: "GREEN" },
+        ]),
+      },
+    });
+  }
+
+  // 3. Ensure RelationshipState (Stranger, score 10) + initial DynamicBoundary records for AI-1
+  const existingRel1 = await prisma.relationshipState.findUnique({
+    where: { userId_personaId: { userId: user.id, personaId: persona1.id } },
+  });
+  if (!existingRel1) {
+    await prisma.relationshipState.create({
+      data: {
+        userId: user.id,
+        personaId: persona1.id,
+        friendship_score: 10,
+        tier: "Stranger",
+        current_mood: Mood.NEUTRAL,
+        offense_tier: 0,
+        cooldown_until: null,
+        boundaries: {
+          create: [
+            {
+              topic: "Verbal Disrespect & Dismissal",
+              flag_color: FlagColor.RED,
+              interaction_count: 0,
+              harmless_streak: 0,
+              notes: "Strict boundary against direct personal insults and harsh disrespect.",
+            },
+            {
+              topic: "Cold Invalidation",
+              flag_color: FlagColor.ORANGE,
+              interaction_count: 0,
+              harmless_streak: 0,
+              notes: "Sensitive to being dismissed with 'whatever' or ignored during heartfelt moments.",
+            },
+            {
+              topic: "Playful Teasing & Sarcasm",
+              flag_color: FlagColor.YELLOW,
+              interaction_count: 0,
+              harmless_streak: 0,
+              notes: "Light teasing can soften over time as trust grows.",
+            },
+          ],
+        },
+      },
+    });
+  }
+
+  // 4. Ensure RelationshipState (Stranger, score 10) + initial DynamicBoundary records for AI-2
+  const existingRel2 = await prisma.relationshipState.findUnique({
+    where: { userId_personaId: { userId: user.id, personaId: persona2.id } },
+  });
+  if (!existingRel2) {
+    await prisma.relationshipState.create({
+      data: {
+        userId: user.id,
+        personaId: persona2.id,
+        friendship_score: 10,
+        tier: "Stranger",
+        current_mood: Mood.NEUTRAL,
+        offense_tier: 0,
+        cooldown_until: null,
+        boundaries: {
+          create: [
+            {
+              topic: "Dishonesty & Lying",
+              flag_color: FlagColor.RED,
+              interaction_count: 0,
+              harmless_streak: 0,
+              notes: "Strict Red Flag: AI-2 does not tolerate lies or manipulation.",
+            },
+            {
+              topic: "Manipulative Guilt-Tripping",
+              flag_color: FlagColor.ORANGE,
+              interaction_count: 0,
+              harmless_streak: 0,
+              notes: "Will call out emotional manipulation immediately.",
+            },
+            {
+              topic: "Roasts, Insults & Banter",
+              flag_color: FlagColor.GREEN,
+              interaction_count: 0,
+              harmless_streak: 0,
+              notes: "Loves dark humor, roasts, and witty banter.",
+            },
+          ],
+        },
+      },
+    });
+  }
+
+  return user;
 }
 
 // ==========================================
@@ -301,6 +426,113 @@ export async function getRecentMessages(relationshipStateId: string, take: numbe
       replyTo: {
         select: { id: true, content: true, role: true },
       },
+    },
+  });
+}
+
+// ==========================================
+// AUTONOMY & ADMIN TELEMETRY QUERIES
+// ==========================================
+
+export async function getRawRelationshipState(userId: string, personaId: string) {
+  return prisma.relationshipState.findUnique({
+    where: {
+      userId_personaId: { userId, personaId },
+    },
+    include: {
+      boundaries: true,
+    },
+  });
+}
+
+export async function getAdminTelemetryData(userId?: string) {
+  const user = await getOrCreateDefaultUser(userId);
+  const personas = await prisma.persona.findMany({
+    orderBy: { name: "asc" },
+    include: {
+      worldContexts: {
+        orderBy: { createdAt: "desc" },
+        take: 6,
+      },
+      relationshipStates: {
+        where: { userId: user.id },
+        include: {
+          boundaries: {
+            orderBy: { updatedAt: "desc" },
+          },
+          messages: {
+            orderBy: { timestamp: "desc" },
+            take: 1,
+          },
+        },
+      },
+    },
+  });
+
+  const memories = await prisma.userMemory.findMany({
+    where: { userId: user.id },
+    orderBy: { updatedAt: "desc" },
+    take: 50,
+  });
+
+  return {
+    user: { id: user.id, name: user.name, email: user.email },
+    personas,
+    memories,
+    timestamp: new Date().toISOString(),
+  };
+}
+
+// ==========================================
+// WORLD CONTEXT QUERIES (STAGE 5)
+// ==========================================
+
+export async function getLatestWorldContexts(personaId: string, take: number = 5) {
+  return prisma.worldContext.findMany({
+    where: { personaId },
+    orderBy: { createdAt: "desc" },
+    take,
+  });
+}
+
+export async function saveWorldContext(data: {
+  personaId: string;
+  topic: string;
+  summary: string;
+  personaTake: string;
+  culturalTrigger?: string | null;
+}) {
+  return prisma.worldContext.create({
+    data: {
+      personaId: data.personaId,
+      topic: data.topic,
+      summary: data.summary,
+      personaTake: data.personaTake,
+      culturalTrigger: data.culturalTrigger ?? null,
+    },
+  });
+}
+
+export async function seedOrganicDynamicBoundary(
+  relationshipStateId: string,
+  topic: string,
+  flagColor: FlagColor = FlagColor.YELLOW,
+  notes?: string
+) {
+  const existing = await prisma.dynamicBoundary.findFirst({
+    where: {
+      relationshipStateId,
+      topic: { equals: topic },
+    },
+  });
+  if (existing) return null;
+
+  return prisma.dynamicBoundary.create({
+    data: {
+      relationshipStateId,
+      topic,
+      flag_color: flagColor,
+      notes: notes || "Organically absorbed from live cultural feed.",
     },
   });
 }

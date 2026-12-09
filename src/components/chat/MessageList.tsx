@@ -1,77 +1,8 @@
 "use client";
 
 import React from "react";
-import { Bot, Reply, CheckCheck } from "lucide-react";
-
-export interface StickerMeta {
-  emoji: string;
-  title: string;
-  bg: string;
-  border: string;
-}
-
-export const STICKERS: Record<string, StickerMeta> = {
-  sorry_nah: {
-    emoji: "🥺🙏",
-    title: "I'm sorry nah",
-    bg: "bg-amber-950/60 text-amber-200",
-    border: "border-amber-500/50",
-  },
-  side_eye: {
-    emoji: "👀😏",
-    title: "Bombastic Side Eye",
-    bg: "bg-blue-950/60 text-blue-200",
-    border: "border-blue-500/50",
-  },
-  laughing_tears: {
-    emoji: "🤣💀",
-    title: "Dead Laughing",
-    bg: "bg-emerald-950/60 text-emerald-200",
-    border: "border-emerald-500/50",
-  },
-  eye_roll: {
-    emoji: "🙄😒",
-    title: "Seriously?",
-    bg: "bg-purple-950/60 text-purple-200",
-    border: "border-purple-500/50",
-  },
-  big_love: {
-    emoji: "❤️🫂",
-    title: "Sending Big Love",
-    bg: "bg-rose-950/60 text-rose-200",
-    border: "border-rose-500/50",
-  },
-  fire_roast: {
-    emoji: "🔥💀",
-    title: "Roasted!",
-    bg: "bg-orange-950/60 text-orange-200",
-    border: "border-orange-500/50",
-  },
-  peace_cool: {
-    emoji: "✌️😎",
-    title: "Peace & Cool",
-    bg: "bg-teal-950/60 text-teal-200",
-    border: "border-teal-500/50",
-  },
-  facepalm: {
-    emoji: "🤦‍♂️🤦‍♀️",
-    title: "Facepalm",
-    bg: "bg-zinc-800/80 text-zinc-200",
-    border: "border-zinc-500/50",
-  },
-  crying_loud: {
-    emoji: "😭💔",
-    title: "Crying Loud",
-    bg: "bg-sky-950/60 text-sky-200",
-    border: "border-sky-500/50",
-  },
-  celebrate: {
-    emoji: "🥳🎉",
-    title: "Let's Celebrate",
-    bg: "bg-yellow-950/60 text-yellow-200",
-    border: "border-yellow-500/50",
-  },
-};
+import { Bot, Reply, Sparkles, History } from "lucide-react";
+import { CHAT_THEMES, ChatThemeId } from "./themes";
 
 export interface MessageItem {
   id?: string;
@@ -81,19 +12,194 @@ export interface MessageItem {
   timestamp?: string | Date;
   replyToId?: string | null;
   replyTo?: { id: string; content: string; role: string } | null;
-  isInitiated?: boolean;
 }
+
+export const STICKERS: Record<
+  string,
+  { emoji: string; title: string; bg: string; border: string }
+> = {
+  sorry_nah: {
+    emoji: "🥺🙏",
+    title: "Sorry Nah...",
+    bg: "bg-amber-950/60 text-amber-200",
+    border: "border-amber-500/40",
+  },
+  side_eye: {
+    emoji: "👀😒",
+    title: "Bombastic Side Eye",
+    bg: "bg-slate-800/80 text-slate-200",
+    border: "border-slate-500/40",
+  },
+  laughing_tears: {
+    emoji: "🤣💀",
+    title: "I'm Weak!",
+    bg: "bg-emerald-950/60 text-emerald-200",
+    border: "border-emerald-500/40",
+  },
+  eye_roll: {
+    emoji: "🙄🙃",
+    title: "Whatever...",
+    bg: "bg-zinc-800/80 text-zinc-200",
+    border: "border-zinc-500/40",
+  },
+  big_love: {
+    emoji: "❤️🫂",
+    title: "Big Hugs!",
+    bg: "bg-rose-950/60 text-rose-200",
+    border: "border-rose-500/40",
+  },
+  fire_roast: {
+    emoji: "🔥🔥",
+    title: "Emotional Damage!",
+    bg: "bg-orange-950/60 text-orange-200",
+    border: "border-orange-500/40",
+  },
+  peace_cool: {
+    emoji: "✌️😎",
+    title: "We Good!",
+    bg: "bg-cyan-950/60 text-cyan-200",
+    border: "border-cyan-500/40",
+  },
+  facepalm: {
+    emoji: "🤦‍♂️💨",
+    title: "Not Again...",
+    bg: "bg-purple-950/60 text-purple-200",
+    border: "border-purple-500/40",
+  },
+  crying_loud: {
+    emoji: "😭😭",
+    title: "Why Me?!",
+    bg: "bg-blue-950/60 text-blue-200",
+    border: "border-blue-500/40",
+  },
+  celebrate: {
+    emoji: "🥳🎉",
+    title: "Let's Go!!",
+    bg: "bg-yellow-950/60 text-yellow-200",
+    border: "border-yellow-500/40",
+  },
+};
 
 export interface MessageListProps {
   messages: MessageItem[];
-  personaName?: string;
+  personaName: string;
   isAngry: boolean;
   isTyping: boolean;
   initialLoading: boolean;
   highlightedMessageId: string | null;
   onStartReply: (msg: MessageItem) => void;
   onScrollToQuotedMessage: (messageId: string) => void;
+  onLoadHistory?: () => void;
+  hasStoredHistory?: boolean;
+  themeId?: ChatThemeId;
   messagesEndRef: React.RefObject<HTMLDivElement | null>;
+}
+
+/**
+ * Lightweight inline Markdown formatter for **bold**, `code`, and clean text
+ */
+function renderInlineFormatting(text: string): React.ReactNode[] {
+  const tokens = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  return tokens.map((tok, i) => {
+    if (tok.startsWith("**") && tok.endsWith("**")) {
+      return (
+        <strong key={i} className="font-semibold text-white">
+          {tok.slice(2, -2)}
+        </strong>
+      );
+    }
+    if (tok.startsWith("`") && tok.endsWith("`")) {
+      return (
+        <code
+          key={i}
+          className="px-1.5 py-0.5 rounded bg-black/40 border border-white/10 font-mono text-[12.5px] text-emerald-300"
+        >
+          {tok.slice(1, -1)}
+        </code>
+      );
+    }
+    return <React.Fragment key={i}>{tok}</React.Fragment>;
+  });
+}
+
+/**
+ * Clean ChatGPT-style Markdown block renderer (headings, lists, code fences, paragraphs)
+ */
+function MarkdownBody({ content }: { content: string }) {
+  const segments = content.split(/(```[\s\S]*?```)/g);
+
+  return (
+    <div className="space-y-2.5 text-[14.5px] leading-7 text-zinc-100">
+      {segments.map((seg, segIdx) => {
+        if (seg.startsWith("```") && seg.endsWith("```")) {
+          const inner = seg.slice(3, -3).replace(/^[a-zA-Z0-9_-]+\n/, "");
+          return (
+            <pre
+              key={segIdx}
+              className="p-3.5 rounded-xl bg-[#0d0d0d] border border-white/10 overflow-x-auto font-mono text-xs text-zinc-200 leading-relaxed"
+            >
+              <code>{inner}</code>
+            </pre>
+          );
+        }
+
+        const lines = seg.split("\n");
+        return (
+          <div key={segIdx} className="space-y-1.5">
+            {lines.map((line, idx) => {
+              const trimmed = line.trim();
+              if (!trimmed) return <div key={idx} className="h-1" />;
+
+              if (trimmed.startsWith("### ")) {
+                return (
+                  <h4 key={idx} className="text-sm font-bold text-white pt-1.5">
+                    {renderInlineFormatting(trimmed.slice(4))}
+                  </h4>
+                );
+              }
+              if (trimmed.startsWith("## ")) {
+                return (
+                  <h3 key={idx} className="text-base font-bold text-white pt-2">
+                    {renderInlineFormatting(trimmed.slice(3))}
+                  </h3>
+                );
+              }
+              if (trimmed.startsWith("# ")) {
+                return (
+                  <h2 key={idx} className="text-lg font-bold text-white pt-2">
+                    {renderInlineFormatting(trimmed.slice(2))}
+                  </h2>
+                );
+              }
+
+              if (/^[-*•]\s+/.test(trimmed)) {
+                return (
+                  <div key={idx} className="flex items-start gap-2 pl-2">
+                    <span className="text-emerald-400 mt-1.5 text-xs">•</span>
+                    <span className="flex-1">
+                      {renderInlineFormatting(trimmed.replace(/^[-*•]\s+/, ""))}
+                    </span>
+                  </div>
+                );
+              }
+
+              const numMatch = trimmed.match(/^(\d+\.)\s+(.*)$/);
+              if (numMatch) {
+                return (
+                  <div key={idx} className="flex items-start gap-2 pl-1">
+                    <span className="font-semibold text-emerald-400 shrink-0">{numMatch[1]}</span>
+                    <span className="flex-1">{renderInlineFormatting(numMatch[2])}</span>
+                  </div>
+                );
+              }
+
+              return <p key={idx}>{renderInlineFormatting(line)}</p>;
+            })}
+          </div>
+        );
+      })}
+    </div>
+  );
 }
 
 export function MessageList({
@@ -105,8 +211,12 @@ export function MessageList({
   highlightedMessageId,
   onStartReply,
   onScrollToQuotedMessage,
+  onLoadHistory,
+  hasStoredHistory,
+  themeId = "midnight",
   messagesEndRef,
 }: MessageListProps) {
+  const theme = CHAT_THEMES[themeId] || CHAT_THEMES.midnight;
   const formatTime = (ts?: string | Date) => {
     if (!ts) return "";
     const d = new Date(ts);
@@ -115,7 +225,7 @@ export function MessageList({
       : d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   };
 
-  const renderMessageContent = (content: string) => {
+  const renderMessageContent = (content: string, isUser: boolean) => {
     const stickerRegex = /\[STICKER:([a-z0-9_]+)\]/gi;
     const match = stickerRegex.exec(content);
 
@@ -130,131 +240,175 @@ export function MessageList({
       const textWithoutSticker = content.replace(match[0], "").trim();
 
       return (
-        <div className="space-y-1.5">
+        <div className="space-y-2">
           <div
-            className={`inline-flex items-center gap-2 px-3 py-2 rounded-xl border ${meta.bg} ${meta.border} shadow-md`}
+            className={`inline-flex items-center gap-2 px-3 py-2 rounded-xl border ${meta.bg} ${meta.border} shadow-sm`}
           >
             <span className="text-2xl">{meta.emoji}</span>
             <span className="text-xs font-semibold">{meta.title}</span>
           </div>
-          {textWithoutSticker && <p className="whitespace-pre-wrap">{textWithoutSticker}</p>}
+          {textWithoutSticker &&
+            (isUser ? (
+              <p className="whitespace-pre-wrap">{textWithoutSticker}</p>
+            ) : (
+              <MarkdownBody content={textWithoutSticker} />
+            ))}
         </div>
       );
     }
 
-    return <p className="whitespace-pre-wrap">{content}</p>;
+    return isUser ? (
+      <p className="whitespace-pre-wrap text-[14.5px] leading-relaxed">{content}</p>
+    ) : (
+      <MarkdownBody content={content} />
+    );
   };
 
   return (
     <main
-      className={`flex-1 overflow-y-auto p-3 md:p-5 space-y-2.5 bg-[#0b141a] transition-colors duration-700 ${
-        isAngry ? "bg-red-950/20" : ""
+      className={`flex-1 overflow-y-auto px-4 py-6 transition-all duration-700 ${
+        isAngry
+          ? "bg-gradient-to-br from-red-950 via-[#1f0909] to-[#120606]"
+          : theme.mainBg
       }`}
-      style={{
-        backgroundImage: `radial-gradient(circle at 50% 50%, ${
-          isAngry ? "rgba(127, 29, 29, 0.08)" : "rgba(32, 44, 51, 0.25)"
-        } 1px, transparent 1px)`,
-        backgroundSize: "20px 20px",
-      }}
+      style={isAngry ? undefined : theme.ambientStyle}
     >
-      {initialLoading ? (
-        <div className="flex flex-col items-center justify-center h-64 text-[#8696a0] space-y-2">
-          <div className="w-7 h-7 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin" />
-          <p className="text-xs">Loading companion conversation...</p>
-        </div>
-      ) : messages.length === 0 ? (
-        <div className="flex flex-col items-center justify-center h-64 text-[#8696a0] text-center px-4">
-          <Bot className="w-10 h-10 mb-2 opacity-40 text-emerald-400" />
-          <p className="text-sm font-semibold text-[#e9edef]">Start chatting with {personaName}</p>
-          <p className="text-xs text-[#8696a0] max-w-sm mt-1">
-            Say hi, tease them, vent about your day, or send a WhatsApp sticker!
-          </p>
-        </div>
-      ) : (
-        messages.map((msg, index) => {
-          const isUser = msg.role === "user";
-          const isHighlighted = highlightedMessageId === msg.id;
+      <div className="max-w-3xl mx-auto space-y-6">
+        {initialLoading ? (
+          <div className="flex flex-col items-center justify-center h-64 text-zinc-400 space-y-2">
+            <div className="w-7 h-7 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin" />
+            <p className="text-xs">Preparing your workspace...</p>
+          </div>
+        ) : messages.length === 0 ? (
+          <div className="flex flex-col items-center justify-center min-h-[52vh] text-center px-4 space-y-4">
+            <div className="w-12 h-12 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400">
+              <Sparkles className="w-6 h-6" />
+            </div>
+            <div className="space-y-1.5">
+              <h2 className="text-xl font-semibold text-white">
+                What&apos;s on your mind?
+              </h2>
+              <p className="text-xs text-zinc-400 max-w-md mx-auto">
+                Chat casually with {personaName}, test banter &amp; nicknames, or paste an assignment for structured help.
+              </p>
+            </div>
 
-          return (
-            <div
-              key={msg.id || index}
-              id={`msg-${msg.id}`}
-              className={`group flex items-end gap-1.5 transition-all duration-300 ${
-                isUser ? "justify-end" : "justify-start"
-              } ${isHighlighted ? "scale-[1.02] filter brightness-125" : ""}`}
-            >
-              {/* Left reply icon for user messages */}
-              {isUser && (
-                <button
-                  onClick={() => onStartReply(msg)}
-                  className="opacity-0 group-hover:opacity-100 p-1 text-[#8696a0] hover:text-[#e9edef] transition-opacity"
-                  title="Reply"
+            {hasStoredHistory && onLoadHistory && (
+              <button
+                type="button"
+                onClick={onLoadHistory}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium bg-[#242424] hover:bg-[#2e2e2e] text-zinc-300 border border-white/10 transition-colors"
+              >
+                <History className="w-3.5 h-3.5 text-emerald-400" />
+                <span>Load previous conversation</span>
+              </button>
+            )}
+          </div>
+        ) : (
+          messages.map((msg, index) => {
+            const isUser = msg.role === "user";
+            const isHighlighted = highlightedMessageId === msg.id;
+
+            if (isUser) {
+              return (
+                <div
+                  key={msg.id || index}
+                  id={`msg-${msg.id}`}
+                  className={`group flex items-end justify-end gap-2 transition-all duration-300 ${
+                    isHighlighted ? "scale-[1.01] brightness-125" : ""
+                  }`}
                 >
-                  <Reply className="w-3.5 h-3.5" />
-                </button>
-              )}
+                  <button
+                    onClick={() => onStartReply(msg)}
+                    className="opacity-0 group-hover:opacity-100 p-1 text-zinc-500 hover:text-zinc-200 transition-opacity"
+                    title="Reply"
+                  >
+                    <Reply className="w-3.5 h-3.5" />
+                  </button>
 
-              {/* Chat Bubble */}
+                  <div className={`max-w-[82%] md:max-w-[70%] rounded-3xl rounded-br-md px-4 py-2.5 ${theme.userBubble}`}>
+                    {msg.replyTo && (
+                      <div
+                        onClick={() => onScrollToQuotedMessage(msg.replyToId || "")}
+                        className="mb-1.5 px-2.5 py-1 rounded-lg bg-black/30 border-l-2 border-emerald-400 cursor-pointer hover:bg-black/50 transition-colors"
+                      >
+                        <p className="text-[11px] font-semibold text-emerald-400">
+                          {msg.replyTo.role === "user" ? "You" : personaName}
+                        </p>
+                        <p className="text-xs text-zinc-400 truncate">{msg.replyTo.content}</p>
+                      </div>
+                    )}
+                    {renderMessageContent(msg.content, true)}
+                  </div>
+                </div>
+              );
+            }
+
+            return (
               <div
-                className={`relative max-w-[85%] md:max-w-[72%] rounded-2xl px-3.5 py-2 text-[14.5px] leading-relaxed shadow-md transition-all ${
-                  isUser
-                    ? "bg-[#005c4b] text-[#e9edef] rounded-tr-none"
-                    : isAngry
-                    ? "bg-red-950/80 border border-red-700/60 text-red-100 rounded-tl-none shadow-red-950/40"
-                    : "bg-[#202c33] text-[#e9edef] rounded-tl-none border border-[#2a3942]/60"
+                key={msg.id || index}
+                id={`msg-${msg.id}`}
+                className={`group flex items-start gap-3.5 transition-all duration-300 ${
+                  isHighlighted ? "scale-[1.01] brightness-125" : ""
                 }`}
               >
-                {/* Render Quoted Reply Card */}
-                {msg.replyTo && (
-                  <div
-                    onClick={() => onScrollToQuotedMessage(msg.replyToId || "")}
-                    className="mb-1.5 px-2.5 py-1 rounded-lg bg-[#111b21]/70 border-l-4 border-emerald-400 cursor-pointer hover:bg-[#111b21] transition-colors"
-                  >
-                    <p className="text-[11px] font-bold text-emerald-400">
-                      {msg.replyTo.role === "user" ? "You" : personaName}
-                    </p>
-                    <p className="text-xs text-[#8696a0] truncate">{msg.replyTo.content}</p>
+                <div
+                  className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 mt-0.5 border ${
+                    isAngry
+                      ? "bg-red-900/60 border-red-500/40 text-red-200"
+                      : "bg-emerald-600/20 border-emerald-500/30 text-emerald-400"
+                  }`}
+                >
+                  <Bot className="w-4 h-4" />
+                </div>
+
+                <div className={`flex-1 min-w-0 ${isAngry ? "bg-red-950/50 border border-red-700/40 rounded-2xl px-4 py-3" : theme.aiBubble}`}>
+                  {msg.replyTo && (
+                    <div
+                      onClick={() => onScrollToQuotedMessage(msg.replyToId || "")}
+                      className="mb-2 px-3 py-1.5 rounded-xl bg-[#242424] border-l-2 border-emerald-400 cursor-pointer hover:bg-[#2c2c2c] transition-colors inline-block max-w-full"
+                    >
+                      <p className="text-[11px] font-semibold text-emerald-400">
+                        {msg.replyTo.role === "user" ? "You" : personaName}
+                      </p>
+                      <p className="text-xs text-zinc-400 truncate">{msg.replyTo.content}</p>
+                    </div>
+                  )}
+
+                  {renderMessageContent(msg.content, false)}
+
+                  <div className="flex items-center gap-2 mt-1.5 opacity-0 group-hover:opacity-100 transition-opacity">
+                    <span className="text-[10px] text-zinc-500">{formatTime(msg.timestamp)}</span>
+                    <button
+                      onClick={() => onStartReply(msg)}
+                      className="text-[11px] text-zinc-500 hover:text-zinc-200 flex items-center gap-1"
+                    >
+                      <Reply className="w-3 h-3" />
+                      <span>Reply</span>
+                    </button>
                   </div>
-                )}
-
-                {renderMessageContent(msg.content)}
-
-                {/* Timestamp & Double Blue Ticks */}
-                <div className="flex items-center justify-end gap-1 mt-1">
-                  <span className="text-[10px] text-[#8696a0]">{formatTime(msg.timestamp)}</span>
-                  {isUser && <CheckCheck className="w-3 h-3 text-sky-400" />}
                 </div>
               </div>
+            );
+          })
+        )}
 
-              {/* Right reply icon for assistant messages */}
-              {!isUser && (
-                <button
-                  onClick={() => onStartReply(msg)}
-                  className="opacity-0 group-hover:opacity-100 p-1 text-[#8696a0] hover:text-[#e9edef] transition-opacity"
-                  title="Reply"
-                >
-                  <Reply className="w-3.5 h-3.5" />
-                </button>
-              )}
+        {/* Typing Indicator */}
+        {isTyping && (
+          <div className="flex items-center gap-3.5 justify-start">
+            <div className="w-7 h-7 rounded-full bg-emerald-600/20 border border-emerald-500/30 text-emerald-400 flex items-center justify-center shrink-0">
+              <Bot className="w-4 h-4" />
             </div>
-          );
-        })
-      )}
-
-      {/* Typing Indicator */}
-      {isTyping && (
-        <div className="flex items-center gap-2 justify-start">
-          <div className="bg-[#202c33] border border-[#2a3942]/60 rounded-2xl rounded-tl-none px-4 py-2.5 shadow-md">
-            <div className="flex items-center gap-1.5">
-              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-bounce [animation-delay:-0.3s]" />
-              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-bounce [animation-delay:-0.15s]" />
-              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-bounce" />
+            <div className="flex items-center gap-1.5 py-2">
+              <span className="w-2 h-2 rounded-full bg-zinc-400 animate-bounce [animation-delay:-0.3s]" />
+              <span className="w-2 h-2 rounded-full bg-zinc-400 animate-bounce [animation-delay:-0.15s]" />
+              <span className="w-2 h-2 rounded-full bg-zinc-400 animate-bounce" />
             </div>
           </div>
-        </div>
-      )}
+        )}
 
-      <div ref={messagesEndRef} />
+        <div ref={messagesEndRef} />
+      </div>
     </main>
   );
 }

@@ -7,18 +7,24 @@ import {
   getRelationshipWithDetails,
   getUserMemories,
 } from "@/lib/db/queries";
+import { getAuthenticatedAppUser } from "@/lib/supabase/server";
 import { hasGeminiApiKey } from "@/lib/gemini";
 import { Mood } from "@prisma/client";
 
 /**
  * Sector 3 — API Gateways: Chat Gateway
- * Ultra-thin handler that validates requests and delegates completely to Sector 2 (The Brain)
- * and Sector 1 (Database & Persistence queries).
+ * Scoped strictly to the authenticated Supabase user.
  */
 export async function POST(req: NextRequest) {
   try {
+    const authUser = await getAuthenticatedAppUser();
+    if (!authUser) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
     const body = await req.json();
-    const { action, message, messages, replyToId, userId, personaId } = body;
+    const { action, message, messages, replyToId, personaId } = body;
+    const userId = authUser.id;
 
     // Handle intelligent conversation initiation during 30s inactivity
     if (action === "initiate") {
@@ -68,11 +74,15 @@ export async function POST(req: NextRequest) {
 
 export async function GET(req: NextRequest) {
   try {
+    const authUser = await getAuthenticatedAppUser();
+    if (!authUser) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
     const searchParams = req.nextUrl.searchParams;
-    const userIdParam = searchParams.get("userId") || undefined;
     const personaQuery = searchParams.get("personaId") || searchParams.get("persona") || undefined;
 
-    const user = await getOrCreateDefaultUser(userIdParam);
+    const user = await getOrCreateDefaultUser(authUser.id, authUser.email);
     const allPersonas = await getAllPersonas();
     const persona = await getPersonaByIdOrName(personaQuery);
     const relationship = await getRelationshipWithDetails(user.id, persona.id);

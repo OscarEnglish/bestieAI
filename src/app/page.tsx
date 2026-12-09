@@ -6,6 +6,7 @@ import { ChatHeader, PersonaInfo } from "@/components/chat/ChatHeader";
 import { MessageList, MessageItem } from "@/components/chat/MessageList";
 import { LockoutBanner } from "@/components/chat/LockoutBanner";
 import { ChatInput } from "@/components/chat/ChatInput";
+import { CHAT_THEMES, ChatThemeId } from "@/components/chat/themes";
 
 interface MemoryItem {
   id: string;
@@ -16,6 +17,8 @@ interface MemoryItem {
 
 export default function BestieChatPage() {
   const [messages, setMessages] = useState<MessageItem[]>([]);
+  const [storedHistory, setStoredHistory] = useState<MessageItem[]>([]);
+  const [themeId, setThemeId] = useState<ChatThemeId>("midnight");
   const [input, setInput] = useState("");
   const [mood, setMood] = useState<"NEUTRAL" | "ANNOYED" | "ANGRY">("NEUTRAL");
   const [tier, setTier] = useState<string>("Acquaintance");
@@ -31,6 +34,7 @@ export default function BestieChatPage() {
   const [isTyping, setIsTyping] = useState(false);
   const [initialLoading, setInitialLoading] = useState(true);
   const [resetting, setResetting] = useState(false);
+  const [syncingWorld, setSyncingWorld] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [countdown, setCountdown] = useState<string>("");
 
@@ -49,6 +53,14 @@ export default function BestieChatPage() {
   const outgoingQueueRef = useRef<string[]>([]);
   const isProcessingQueueRef = useRef<boolean>(false);
   const lastActivityTimeRef = useRef<number>(Date.now());
+  const hasUnsentInputRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    hasUnsentInputRef.current = input.trim().length > 0;
+    if (input.length > 0) {
+      lastActivityTimeRef.current = Date.now();
+    }
+  }, [input]);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -81,18 +93,9 @@ export default function BestieChatPage() {
         setOffenseTier(data.relationship.offense_tier || 0);
 
         if (data.relationship.messages && Array.isArray(data.relationship.messages)) {
-          if (data.relationship.messages.length === 0) {
-            setMessages([
-              {
-                role: "assistant",
-                content:
-                  "Hey! What's up? Happy you're here. How has your day been going?",
-                timestamp: new Date(),
-              },
-            ]);
-          } else {
-            setMessages(data.relationship.messages);
-          }
+          setStoredHistory(data.relationship.messages);
+          // Launch with an open blank sheet for clean testing
+          setMessages([]);
         }
       }
 
@@ -108,7 +111,21 @@ export default function BestieChatPage() {
 
   useEffect(() => {
     loadChatData();
+    try {
+      const savedTheme = localStorage.getItem("bestie_chat_theme") as ChatThemeId | null;
+      if (savedTheme && CHAT_THEMES[savedTheme]) {
+        setThemeId(savedTheme);
+      }
+    } catch {}
   }, []);
+
+  const handleSelectTheme = (nextTheme: ChatThemeId) => {
+    setThemeId(nextTheme);
+    try {
+      localStorage.setItem("bestie_chat_theme", nextTheme);
+    } catch {}
+    setToast(`Theme switched to ${CHAT_THEMES[nextTheme].name}`);
+  };
 
   // Cooldown countdown timer
   useEffect(() => {
@@ -130,6 +147,23 @@ export default function BestieChatPage() {
         setOffenseTier(0);
         setTriggeredReason(null);
         clearInterval(interval);
+
+        // Trigger Tier 1 overreaction apology check when cooldown expires naturally
+        fetch("/api/proactive", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            personaId: persona?.id,
+            trigger: "COOLDOWN_CHECK",
+          }),
+        })
+          .then((r) => r.json())
+          .then((data) => {
+            if (data?.initiated && data?.message) {
+              setMessages((prev) => [...prev, data.message]);
+            }
+          })
+          .catch(() => {});
       } else {
         const hours = Math.floor(diff / (1000 * 60 * 60));
         const minutes = Math.floor((diff % (1000 * 60 * 60)) / (1000 * 60));
@@ -147,17 +181,30 @@ export default function BestieChatPage() {
     return () => clearInterval(interval);
   }, [cooldownUntil]);
 
-  // Intelligent 30s conversational inactivity check
+  // 45-second idle Silence Detector during active NEUTRAL sessions
   useEffect(() => {
     const inactivityInterval = setInterval(async () => {
-      if (isLocked || loading || isTyping) return;
+      if (
+        mood !== "NEUTRAL" ||
+        isLocked ||
+        loading ||
+        isTyping ||
+        messages.length === 0 ||
+        hasUnsentInputRef.current
+      ) {
+        return;
+      }
       const elapsed = (Date.now() - lastActivityTimeRef.current) / 1000;
-      if (elapsed >= 32 && elapsed <= 38) {
+      if (elapsed >= 45 && elapsed <= 52) {
+        lastActivityTimeRef.current = Date.now();
         try {
           const res = await fetch("/api/proactive", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ personaId: persona?.id }),
+            body: JSON.stringify({
+              personaId: persona?.id,
+              trigger: "SILENCE",
+            }),
           });
           const data = await res.json();
           if (data.initiated && data.message) {
@@ -166,16 +213,67 @@ export default function BestieChatPage() {
               setIsTyping(false);
               setMessages((prev) => [...prev, data.message]);
               lastActivityTimeRef.current = Date.now();
-            }, 1200);
+            }, 1000);
           }
         } catch (err) {
-          console.error("Proactive check-in failed:", err);
+          console.error("Proactive silence check-in failed:", err);
         }
       }
     }, 5000);
 
     return () => clearInterval(inactivityInterval);
-  }, [isLocked, loading, isTyping, persona?.id]);
+  }, [mood, isLocked, loading, isTyping, messages.length, persona?.id]);
+
+  // Sync Live World & Cultural Feed handler
+  const handleSyncWorldFeed = async () => {
+    try {
+      setSyncingWorld(true);
+      const res = await fetch("/api/world-sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ personaId: persona?.id }),
+      });
+      if (!res.ok) throw new Error("World sync failed");
+      const data = await res.json();
+      const count = data.contexts?.length || 0;
+      const boundaryMsg =
+        data.seededBoundaries?.length > 0
+          ? ` (+${data.seededBoundaries.length} organic boundary)`
+          : "";
+      setToast(`🌍 Synced ${count} live cultural topics for ${data.personaName || persona?.name}${boundaryMsg}!`);
+    } catch (err: any) {
+      setToast(err.message || "Failed to sync world feed");
+    } finally {
+      setSyncingWorld(false);
+    }
+  };
+
+  // Simulate Routine Check-In handler
+  const handleSimulateRoutine = async () => {
+    try {
+      setIsTyping(true);
+      const res = await fetch("/api/proactive", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          personaId: persona?.id,
+          trigger: "ROUTINE",
+        }),
+      });
+      const data = await res.json();
+      setIsTyping(false);
+      if (data.initiated && data.message) {
+        setMessages((prev) => [...prev, data.message]);
+        lastActivityTimeRef.current = Date.now();
+        setToast("Routine check-in triggered!");
+      } else {
+        setToast("Routine check-in skipped (persona may be in cooldown).");
+      }
+    } catch (err: any) {
+      setIsTyping(false);
+      setToast(err.message || "Failed to simulate routine check-in");
+    }
+  };
 
   // Toast auto-clear
   useEffect(() => {
@@ -393,8 +491,10 @@ export default function BestieChatPage() {
     processNextInQueue();
   };
 
+  const activeTheme = CHAT_THEMES[themeId] || CHAT_THEMES.midnight;
+
   return (
-    <div className="min-h-screen flex items-center justify-center bg-[#0c1317] p-0 md:p-3 font-sans selection:bg-[#00a884] selection:text-white">
+    <div className={`h-screen w-full flex flex-col ${activeTheme.shellBg} font-sans selection:bg-emerald-500 selection:text-white overflow-hidden`}>
       {/* Toast Alert */}
       {toast && (
         <div className="fixed top-5 left-1/2 -translate-x-1/2 z-50 animate-in fade-in slide-in-from-top-4 duration-300">
@@ -411,8 +511,8 @@ export default function BestieChatPage() {
         </div>
       )}
 
-      {/* Main WhatsApp Window Container */}
-      <div className="w-full max-w-4xl h-screen md:h-[94vh] flex flex-col bg-[#111b21] shadow-2xl md:rounded-2xl overflow-hidden border border-[#222e35]">
+      {/* Main ChatGPT-style Full-Height Container */}
+      <div className={`w-full h-full flex flex-col ${activeTheme.shellBg} overflow-hidden`}>
         {/* Sector 4 Component 1: ChatHeader */}
         <ChatHeader
           persona={persona}
@@ -430,6 +530,12 @@ export default function BestieChatPage() {
           resetting={resetting}
           onOpenMemories={() => setShowMemoryModal(true)}
           onOpenKeyModal={() => setShowKeyModal(true)}
+          onNewChat={() => setMessages([])}
+          onSimulateRoutine={handleSimulateRoutine}
+          onSyncWorldFeed={handleSyncWorldFeed}
+          syncingWorld={syncingWorld}
+          themeId={themeId}
+          onSelectTheme={handleSelectTheme}
           memoriesCount={memories.length}
         />
 
@@ -443,6 +549,9 @@ export default function BestieChatPage() {
           highlightedMessageId={highlightedMessageId}
           onStartReply={handleStartReply}
           onScrollToQuotedMessage={scrollToQuotedMessage}
+          onLoadHistory={() => setMessages(storedHistory)}
+          hasStoredHistory={storedHistory.length > 0}
+          themeId={themeId}
           messagesEndRef={messagesEndRef}
         />
 
@@ -468,6 +577,7 @@ export default function BestieChatPage() {
           onCancelReply={() => setReplyingTo(null)}
           onSendMessage={handleSendMessage}
           onSendSticker={handleSendSticker}
+          themeId={themeId}
           inputRef={inputRef}
         />
       </div>

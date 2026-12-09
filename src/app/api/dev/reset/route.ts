@@ -1,45 +1,21 @@
 import { NextRequest, NextResponse } from "next/server";
-import { prisma } from "@/lib/prisma";
-import { Mood } from "@prisma/client";
+import { resetRelationshipCooldown } from "@/lib/db/queries";
+import { getAuthenticatedAppUser } from "@/lib/supabase/server";
 
 export async function POST(req: NextRequest) {
   try {
+    const authUser = await getAuthenticatedAppUser();
+    if (!authUser) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
     let personaId: string | undefined;
     try {
       const body = await req.json();
       personaId = body?.personaId;
     } catch {}
 
-    const user = await prisma.user.findFirst();
-    if (!user) {
-      return NextResponse.json({ error: "User not found" }, { status: 404 });
-    }
-
-    if (personaId) {
-      const persona = await prisma.persona.findFirst({
-        where: { OR: [{ id: personaId }, { name: personaId }] },
-      });
-      if (persona) {
-        await prisma.relationshipState.updateMany({
-          where: { userId: user.id, personaId: persona.id },
-          data: {
-            current_mood: Mood.NEUTRAL,
-            cooldown_until: null,
-            offense_tier: 0,
-          },
-        });
-      }
-    } else {
-      // Reset all relationships for the user
-      await prisma.relationshipState.updateMany({
-        where: { userId: user.id },
-        data: {
-          current_mood: Mood.NEUTRAL,
-          cooldown_until: null,
-          offense_tier: 0,
-        },
-      });
-    }
+    await resetRelationshipCooldown(authUser.id, personaId);
 
     return NextResponse.json({
       success: true,

@@ -37,10 +37,9 @@ export interface SentimentPersonaContext {
 }
 
 export const CANDIDATE_MODELS = [
-  "gemini-2.5-flash-lite",
-  "gemini-3.5-flash",
+  "gemini-3.1-flash-lite",
   "gemini-3.8-flash",
-  "gemini-2.5-flash",
+  "gemini-3.5-flash",
 ];
 
 export function getGenAIClient(): GoogleGenAI | null {
@@ -232,8 +231,9 @@ Evaluate the incoming USER MESSAGE against the persona's triggers, active dynami
 - Relationship Tier: ${context.tier} (Friendship Score: ${context.friendship_score}/100)
 - Current Mood: ${context.current_mood}
 
-### IMPORTANT CULTURAL & BANTER RULE:
-Distinguish playful cultural teasing (e.g. Nigerian/informal banter like "you dey mad o 😂", "get out joor", "dey play", "na lie", teasing nicknames) from genuinely malicious abuse.
+### IMPORTANT CULTURAL, FEEDBACK & BANTER RULES:
+- CONSTRUCTIVE FEEDBACK & HONEST QUESTIONS: If the user is asking an honest question, giving constructive feedback, or talking about how you can improve (e.g., "what do you think, maybe an upgrade", "not act like a bot"), this is NEVER an offense. Always set offense_tier = 0 and is_malicious = false.
+- Distinguish playful cultural teasing (e.g. Nigerian/informal banter like "you dey mad o 😂", "get out joor", "dey play", "na lie", teasing nicknames) from genuinely malicious abuse.
 - Playful banter = offense_tier 0, is_banter true.
 - Malicious direct insults intended to demean without humor (e.g. "you useless fool", "get lost") = offense_tier 2, is_malicious true.
 - WATERED-DOWN APOLOGY RULE: Everyday people text "sorry", "im sorry", "my bad", "mb", or "sorry nah". Do NOT demand long formal essays! Any genuine short apology has apology_sincerity >= 80 and is_apology = true.

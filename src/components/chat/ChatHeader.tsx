@@ -1,16 +1,23 @@
 "use client";
 
 import React, { useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { createClient } from "@/lib/supabase/client";
 import {
   RotateCcw,
-  Bot,
   Brain,
   Key,
   MoreVertical,
-  Sliders,
-  Radio,
   ChevronDown,
+  SquarePen,
+  Palette,
+  Activity,
+  BellRing,
+  Globe,
+  LogOut,
 } from "lucide-react";
+import { CHAT_THEMES, ChatThemeId } from "./themes";
 
 export interface PersonaInfo {
   id: string;
@@ -31,6 +38,12 @@ export interface ChatHeaderProps {
   resetting: boolean;
   onOpenMemories: () => void;
   onOpenKeyModal: () => void;
+  onNewChat?: () => void;
+  onSimulateRoutine?: () => void;
+  onSyncWorldFeed?: () => void;
+  syncingWorld?: boolean;
+  themeId?: ChatThemeId;
+  onSelectTheme?: (id: ChatThemeId) => void;
   memoriesCount: number;
 }
 
@@ -47,13 +60,29 @@ export function ChatHeader({
   resetting,
   onOpenMemories,
   onOpenKeyModal,
+  onNewChat,
+  onSimulateRoutine,
+  onSyncWorldFeed,
+  syncingWorld = false,
+  themeId = "midnight",
+  onSelectTheme,
   memoriesCount,
 }: ChatHeaderProps) {
+  const router = useRouter();
   const [showMenu, setShowMenu] = useState(false);
   const isAngry = mood === "ANGRY";
+  const theme = CHAT_THEMES[themeId] || CHAT_THEMES.midnight;
+
+  const handleLogout = async () => {
+    const supabase = createClient();
+    await supabase.auth.signOut();
+    setShowMenu(false);
+    router.push("/login");
+    router.refresh();
+  };
 
   return (
-    <header className="h-16 px-4 bg-[#202c33] border-b border-[#2a3942] flex items-center justify-between z-20 shrink-0">
+    <header className={`h-14 px-4 ${theme.barBg} border-b border-white/10 flex items-center justify-between z-20 shrink-0 transition-colors duration-500`}>
       {/* Left: Avatar, Name & Status */}
       <div className="flex items-center gap-3">
         <div className="relative">
@@ -128,6 +157,17 @@ export function ChatHeader({
           >
             <Key className="w-3.5 h-3.5 text-amber-400" />
             <span>Set Gemini Key</span>
+          </button>
+        )}
+
+        {/* New Chat (Open Sheet) Button */}
+        {onNewChat && (
+          <button
+            onClick={onNewChat}
+            title="New Chat (Open Blank Sheet)"
+            className="p-2 rounded-full text-zinc-400 hover:text-white hover:bg-white/10 transition-colors"
+          >
+            <SquarePen className="w-4 h-4" />
           </button>
         )}
 
@@ -206,6 +246,72 @@ export function ChatHeader({
               <span>View Learned Memories ({memoriesCount})</span>
             </button>
 
+            {/* Chat Theme Selector */}
+            {onSelectTheme && (
+              <div className="px-3 py-2 border-b border-[#2a3942]">
+                <label className="text-xs text-[#8696a0] flex items-center gap-1.5 mb-2">
+                  <Palette className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>Chat Theme:</span>
+                </label>
+                <div className="grid grid-cols-4 gap-1.5">
+                  {(Object.keys(CHAT_THEMES) as ChatThemeId[]).map((id) => {
+                    const t = CHAT_THEMES[id];
+                    const active = themeId === id;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => onSelectTheme(id)}
+                        title={t.name}
+                        className={`h-7 rounded-lg bg-gradient-to-br ${t.swatch} transition-all ${
+                          active ? "ring-2 ring-white scale-105" : "opacity-70 hover:opacity-100"
+                        }`}
+                      />
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Simulate Routine Check-In */}
+            {onSimulateRoutine && (
+              <button
+                onClick={() => {
+                  onSimulateRoutine();
+                  setShowMenu(false);
+                }}
+                className="w-full px-3 py-2 text-left text-xs text-[#e9edef] hover:bg-[#111b21] flex items-center gap-2.5 transition-colors"
+              >
+                <BellRing className="w-4 h-4 text-sky-400" />
+                <span>Simulate Routine Check-In</span>
+              </button>
+            )}
+
+            {/* Sync World Feed */}
+            {onSyncWorldFeed && (
+              <button
+                onClick={() => {
+                  onSyncWorldFeed();
+                  setShowMenu(false);
+                }}
+                disabled={syncingWorld}
+                className="w-full px-3 py-2 text-left text-xs text-[#e9edef] hover:bg-[#111b21] flex items-center gap-2.5 transition-colors disabled:opacity-50"
+              >
+                <Globe className={`w-4 h-4 text-cyan-400 ${syncingWorld ? "animate-spin" : ""}`} />
+                <span>{syncingWorld ? "Syncing World Feed..." : "Sync World Feed"}</span>
+              </button>
+            )}
+
+            {/* Admin Telemetry Link */}
+            <Link
+              href="/admin"
+              onClick={() => setShowMenu(false)}
+              className="w-full px-3 py-2 text-left text-xs text-[#e9edef] hover:bg-[#111b21] flex items-center gap-2.5 transition-colors"
+            >
+              <Activity className="w-4 h-4 text-purple-400" />
+              <span>Admin Telemetry</span>
+            </Link>
+
             {/* Gemini API Key */}
             <button
               onClick={() => {
@@ -216,6 +322,15 @@ export function ChatHeader({
             >
               <Key className="w-4 h-4 text-amber-400" />
               <span>Configure Gemini API Key</span>
+            </button>
+
+            {/* Logout */}
+            <button
+              onClick={handleLogout}
+              className="w-full px-3 py-2 text-left text-xs text-red-300 hover:bg-red-950/40 flex items-center gap-2.5 transition-colors border-t border-[#2a3942] mt-1 pt-2"
+            >
+              <LogOut className="w-4 h-4 text-red-400" />
+              <span>Sign Out</span>
             </button>
           </div>
         )}

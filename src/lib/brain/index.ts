@@ -8,6 +8,7 @@ import {
   saveMessage,
   getRecentMessages,
   updateDynamicBoundary,
+  getLatestWorldContexts,
 } from "../db/queries";
 import {
   evaluateSentimentWithGemini,
@@ -38,6 +39,8 @@ export * from "./sentiment";
 export * from "./stateMachine";
 export * from "./memory";
 export * from "./personas";
+export * from "./autonomy";
+export * from "./worldFeed";
 
 export interface InputMessageItem {
   content: string;
@@ -136,6 +139,7 @@ export async function processUserTurn({
   const persona = await getPersonaByIdOrName(personaId);
   const relationship = await getRelationshipWithDetails(user.id, persona.id);
   const userMemories = await getUserMemories(user.id, 15);
+  const worldContexts = await getLatestWorldContexts(persona.id, 4);
 
   const now = new Date();
 
@@ -223,6 +227,12 @@ export async function processUserTurn({
     memories: userMemories.map((m) => ({
       category: m.category,
       fact: m.fact,
+      updatedAt: m.updatedAt,
+    })),
+    worldContexts: worldContexts.map((w) => ({
+      topic: w.topic,
+      summary: w.summary,
+      personaTake: w.personaTake,
     })),
     evolved_persona: relationship.evolved_persona,
   };
@@ -387,8 +397,9 @@ export async function processProactiveCheck({
     }
   }
 
-  // Fetch long-term memories
+  // Fetch long-term memories & world contexts
   const userMemories = await getUserMemories(user.id, 10);
+  const worldContexts = await getLatestWorldContexts(persona.id, 4);
 
   const brainContext: BrainPersonaContext = {
     id: persona.id,
@@ -411,6 +422,12 @@ export async function processProactiveCheck({
     memories: userMemories.map((m) => ({
       category: m.category,
       fact: m.fact,
+      updatedAt: m.updatedAt,
+    })),
+    worldContexts: worldContexts.map((w) => ({
+      topic: w.topic,
+      summary: w.summary,
+      personaTake: w.personaTake,
     })),
     evolved_persona: relationship.evolved_persona,
   };
