@@ -34,6 +34,7 @@ enum MemoryCategory {
 model User {
   id                 String              @id // Matches Supabase auth.users UUID
   email              String              @unique
+  username           String?             @unique // Unique nickname for sign-in on any device
   name               String?
   createdAt          DateTime            @default(now())
   updatedAt          DateTime            @updatedAt
@@ -41,6 +42,23 @@ model User {
   relationshipStates RelationshipState[]
   messages           Message[]
   memories           UserMemory[]
+}
+
+model CollectiveUpgrade {
+  id            String   @id @default(cuid())
+  version       Int      @default(1)
+  personaName   String   @default("ALL") // "AI-1", "AI-2", or "ALL"
+  category      String   // "CONVERSATION_STYLE" | "EMPATHY" | "BOUNDARY_WISDOM" | "SLANG_CULTURE"
+  title         String
+  lesson        String   // What the AI learned from user experiences
+  promptPatch   String   // Self-written behavioral instruction injected into live prompts
+  active        Boolean  @default(true)
+  syncedToGit   Boolean  @default(false)
+  gitCommitSha  String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([active, personaName])
 }
 
 model UserMemory {

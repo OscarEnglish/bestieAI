@@ -41,8 +41,8 @@ export async function middleware(request: NextRequest) {
 
   const { pathname } = request.nextUrl;
 
-  // Allow /auth/callback publicly
-  if (pathname.startsWith("/auth/callback")) {
+  // Allow /auth/callback and /api/auth/* publicly
+  if (pathname.startsWith("/auth/callback") || pathname.startsWith("/api/auth/")) {
     return supabaseResponse;
   }
 

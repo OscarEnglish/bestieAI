@@ -11,16 +11,31 @@ import { Mood, FlagColor, MemoryCategory } from "@prisma/client";
 // USER QUERIES
 // ==========================================
 
-export async function getOrCreateDefaultUser(userId?: string, email?: string | null) {
+export async function getOrCreateDefaultUser(
+  userId?: string,
+  email?: string | null,
+  username?: string | null
+) {
   if (userId) {
     const existing = await prisma.user.findUnique({ where: { id: userId } });
-    if (existing) return existing;
-    return ensureUserInitialized(userId, email);
+    if (existing) {
+      if (username && !existing.username) {
+        return prisma.user.update({
+          where: { id: userId },
+          data: {
+            username: username.trim(),
+            name: existing.name || username.trim(),
+          },
+        });
+      }
+      return existing;
+    }
+    return ensureUserInitialized(userId, email, username);
   }
   const firstUser = await prisma.user.findFirst();
   if (firstUser) return firstUser;
 
-  return ensureUserInitialized("default-fallback-user", "testuser@bestie.ai");
+  return ensureUserInitialized("default-fallback-user", "testuser@bestie.ai", "friend");
 }
 
 /**
@@ -28,19 +43,28 @@ export async function getOrCreateDefaultUser(userId?: string, email?: string | n
  * Automatically creates a User record, default RelationshipState (Stranger, score 10),
  * and initial DynamicBoundary records for both AI-1 and AI-2 on first login.
  */
-export async function ensureUserInitialized(userId: string, email?: string | null) {
+export async function ensureUserInitialized(
+  userId: string,
+  email?: string | null,
+  username?: string | null
+) {
   const normalizedEmail = email?.trim() || `${userId}@bestie.ai`;
-  const displayName = normalizedEmail.includes("@")
-    ? normalizedEmail.split("@")[0]
-    : "Friend";
+  const cleanUsername = username?.trim() || null;
+  const displayName =
+    cleanUsername ||
+    (normalizedEmail.includes("@") ? normalizedEmail.split("@")[0] : "Friend");
 
   // 1. Upsert User by Supabase auth.users UUID
   const user = await prisma.user.upsert({
     where: { id: userId },
-    update: email ? { email: normalizedEmail } : {},
+    update: {
+      ...(email ? { email: normalizedEmail } : {}),
+      ...(cleanUsername ? { username: cleanUsername, name: cleanUsername } : {}),
+    },
     create: {
       id: userId,
       email: normalizedEmail,
+      username: cleanUsername,
       name: displayName,
     },
   });
@@ -535,4 +559,132 @@ export async function seedOrganicDynamicBoundary(
       notes: notes || "Organically absorbed from live cultural feed.",
     },
   });
+}
+
+// ==========================================
+// AUTH & NICKNAME QUERIES
+// ==========================================
+
+export async function findUserByIdentifier(identifier: string) {
+  const clean = identifier.trim();
+  if (!clean) return null;
+
+  if (clean.includes("@")) {
+    return prisma.user.findFirst({
+      where: { email: { equals: clean, mode: "insensitive" } },
+      select: { id: true, email: true, username: true, name: true },
+    });
+  }
+
+  return prisma.user.findFirst({
+    where: {
+      OR: [
+        { username: { equals: clean, mode: "insensitive" } },
+        { name: { equals: clean, mode: "insensitive" } },
+      ],
+    },
+    select: { id: true, email: true, username: true, name: true },
+  });
+}
+
+export async function isUsernameAvailable(username: string, excludeUserId?: string) {
+  const clean = username.trim();
+  if (!clean) return false;
+
+  const existing = await prisma.user.findFirst({
+    where: {
+      username: { equals: clean, mode: "insensitive" },
+      ...(excludeUserId ? { NOT: { id: excludeUserId } } : {}),
+    },
+    select: { id: true },
+  });
+
+  return !existing;
+}
+
+export async function setUserUsername(
+  userId: string,
+  username: string,
+  email?: string | null
+) {
+  const clean = username.trim();
+  return ensureUserInitialized(userId, email, clean);
+}
+
+// ==========================================
+// COLLECTIVE SELF-UPGRADE QUERIES
+// ==========================================
+
+export async function getActiveCollectiveUpgrades(personaName?: string, take: number = 8) {
+  return prisma.collectiveUpgrade.findMany({
+    where: {
+      active: true,
+      ...(personaName
+        ? { OR: [{ personaName: "ALL" }, { personaName }] }
+        : {}),
+    },
+    orderBy: [{ version: "desc" }, { createdAt: "desc" }],
+    take,
+  });
+}
+
+export async function getAllCollectiveUpgrades(take: number = 30) {
+  return prisma.collectiveUpgrade.findMany({
+    orderBy: [{ createdAt: "desc" }],
+    take,
+  });
+}
+
+export async function createCollectiveUpgrade(data: {
+  personaName?: string;
+  category: string;
+  title: string;
+  lesson: string;
+  promptPatch: string;
+}) {
+  const latest = await prisma.collectiveUpgrade.findFirst({
+    orderBy: { version: "desc" },
+    select: { version: true },
+  });
+  const nextVersion = (latest?.version ?? 0) + 1;
+
+  return prisma.collectiveUpgrade.create({
+    data: {
+      version: nextVersion,
+      personaName: data.personaName || "ALL",
+      category: data.category,
+      title: data.title,
+      lesson: data.lesson,
+      promptPatch: data.promptPatch,
+      active: true,
+      syncedToGit: false,
+    },
+  });
+}
+
+export async function markCollectiveUpgradesSynced(ids: string[], commitSha: string) {
+  if (ids.length === 0) return;
+  await prisma.collectiveUpgrade.updateMany({
+    where: { id: { in: ids } },
+    data: {
+      syncedToGit: true,
+      gitCommitSha: commitSha,
+    },
+  });
+}
+
+export async function getRecentCrossUserExchanges(take: number = 24) {
+  const messages = await prisma.message.findMany({
+    where: { role: { in: ["user", "assistant"] } },
+    orderBy: { timestamp: "desc" },
+    take,
+    select: {
+      role: true,
+      content: true,
+      sentiment_score: true,
+      persona: { select: { name: true } },
+    },
+  });
+
+  return messages.reverse();
 }

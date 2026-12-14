@@ -43,6 +43,11 @@ export async function getAuthenticatedAppUser() {
     return null;
   }
 
-  await ensureUserInitialized(user.id, user.email);
+  const metaUsername =
+    (typeof user.user_metadata?.username === "string" && user.user_metadata.username) ||
+    (typeof user.user_metadata?.nickname === "string" && user.user_metadata.nickname) ||
+    null;
+
+  await ensureUserInitialized(user.id, user.email, metaUsername);
   return user;
 }
