@@ -13,7 +13,23 @@ import {
   Heart,
   Sparkles,
   Globe,
+  GitBranch,
+  Cpu,
 } from "lucide-react";
+
+interface CollectiveUpgradeRow {
+  id: string;
+  version: number;
+  personaName: string;
+  category: string;
+  title: string;
+  lesson: string;
+  promptPatch: string;
+  active: boolean;
+  syncedToGit: boolean;
+  gitCommitSha?: string | null;
+  createdAt: string;
+}
 
 interface BoundaryRow {
   id: string;
@@ -82,6 +98,11 @@ export default function AdminTelemetryPage() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [syncingPersonaId, setSyncingPersonaId] = useState<string | null>(null);
+  const [upgrades, setUpgrades] = useState<CollectiveUpgradeRow[]>([]);
+  const [githubConfigured, setGithubConfigured] = useState(false);
+  const [evolving, setEvolving] = useState(false);
+  const [pushingGit, setPushingGit] = useState(false);
+  const [evolveStatus, setEvolveStatus] = useState<string | null>(null);
 
   const handleSyncWorld = async (personaId: string) => {
     try {
@@ -108,6 +129,13 @@ export default function AdminTelemetryPage() {
       if (!res.ok) throw new Error("Failed to fetch telemetry");
       const json = await res.json();
       setData(json);
+
+      const evoRes = await fetch("/api/brain/evolve");
+      if (evoRes.ok) {
+        const evoJson = await evoRes.json();
+        setUpgrades(evoJson.upgrades || []);
+        setGithubConfigured(Boolean(evoJson.github_configured));
+      }
     } catch (err) {
       console.error("Telemetry error:", err);
     } finally {
@@ -121,6 +149,65 @@ export default function AdminTelemetryPage() {
     const timer = setInterval(() => loadTelemetry(false), 10000);
     return () => clearInterval(timer);
   }, [loadTelemetry]);
+
+  const handleTriggerEvolution = async () => {
+    try {
+      setEvolving(true);
+      setEvolveStatus(null);
+      const res = await fetch("/api/brain/evolve", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "evolve" }),
+      });
+      const json = await res.json();
+      if (json.created) {
+        setEvolveStatus(
+          `AI wrote v${json.upgrade?.version}: "${json.upgrade?.title}"${
+            json.gitSync?.synced ? ` & pushed to GitHub (${json.gitSync.commitSha})` : ""
+          }`
+        );
+      } else {
+        setEvolveStatus(`No new upgrade needed right now (${json.reason || "up to date"}).`);
+      }
+      await loadTelemetry(false);
+    } catch (err: any) {
+      setEvolveStatus(err?.message || "Evolution failed.");
+    } finally {
+      setEvolving(false);
+    }
+  };
+
+  const handleSyncGithub = async () => {
+    try {
+      setPushingGit(true);
+      setEvolveStatus(null);
+      const res = await fetch("/api/brain/evolve", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "sync_github" }),
+      });
+      const json = await res.json();
+      if (json.gitSync?.synced) {
+        setEvolveStatus(`Synced upgrades to GitHub (${json.gitSync.method}: ${json.gitSync.commitSha})`);
+      } else {
+        setEvolveStatus(json.gitSync?.error || "GitHub sync failed.");
+      }
+      await loadTelemetry(false);
+    } catch (err: any) {
+      setEvolveStatus(err?.message || "GitHub sync error.");
+    } finally {
+      setPushingGit(false);
+    }
+  };
+
+  const handleToggleUpgrade = async (id: string, active: boolean) => {
+    await fetch("/api/brain/evolve", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "toggle", id, active }),
+    });
+    await loadTelemetry(false);
+  };
 
   const formatCooldown = (cooldownUntil: string | null) => {
     if (!cooldownUntil) return "None";
@@ -369,6 +456,97 @@ export default function AdminTelemetryPage() {
                   </div>
                 );
               })}
+            </section>
+
+            {/* Collective Self-Reprogramming & GitHub Evolution */}
+            <section className="rounded-2xl bg-[#121824] border border-white/10 p-5 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-sm font-bold text-white flex items-center gap-2">
+                    <Cpu className="w-4 h-4 text-purple-400" />
+                    Collective Self-Reprogramming &amp; GitHub Evolution ({upgrades.length})
+                  </h2>
+                  <p className="text-[11px] text-zinc-400 mt-0.5">
+                    AI-1 &amp; AI-2 reflect on anonymized experiences across users, rewrite their own live conversation rules, and store upgrades in GitHub.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={handleTriggerEvolution}
+                    disabled={evolving}
+                    className="px-3 py-1.5 rounded-xl bg-purple-500/20 hover:bg-purple-500/30 border border-purple-500/40 text-purple-200 text-xs font-medium flex items-center gap-1.5 disabled:opacity-50"
+                  >
+                    <Sparkles className={`w-3.5 h-3.5 ${evolving ? "animate-spin" : ""}`} />
+                    {evolving ? "Evolving..." : "Self-Reprogram Now"}
+                  </button>
+                  <button
+                    onClick={handleSyncGithub}
+                    disabled={pushingGit}
+                    className="px-3 py-1.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-200 text-xs font-medium flex items-center gap-1.5 disabled:opacity-50"
+                  >
+                    <GitBranch className={`w-3.5 h-3.5 ${pushingGit ? "animate-pulse" : ""}`} />
+                    {pushingGit ? "Pushing..." : "Push Upgrades to GitHub"}
+                  </button>
+                </div>
+              </div>
+
+              {evolveStatus && (
+                <div className="p-2.5 rounded-xl bg-black/30 border border-white/10 text-xs text-zinc-200">
+                  {evolveStatus}
+                </div>
+              )}
+
+              {!githubConfigured && (
+                <div className="p-2.5 rounded-xl bg-amber-950/30 border border-amber-500/30 text-[11px] text-amber-200">
+                  Note: <code className="font-mono">GITHUB_TOKEN</code> is not set in environment variables. Locally it uses your git CLI; on cloud deployments (Vercel/Render), add <code className="font-mono">GITHUB_TOKEN</code> to auto-commit AI upgrades to GitHub.
+                </div>
+              )}
+
+              {upgrades.length === 0 ? (
+                <div className="py-6 text-center text-xs text-zinc-500">
+                  No collective self-upgrades recorded yet. Click &ldquo;Self-Reprogram Now&rdquo; after chatting to synthesize lessons across users.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {upgrades.map((u) => (
+                    <div
+                      key={u.id}
+                      className={`p-3.5 rounded-xl border space-y-2 ${
+                        u.active
+                          ? "bg-black/30 border-purple-500/30"
+                          : "bg-black/15 border-white/5 opacity-60"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-500/20 text-purple-300 border border-purple-500/30">
+                            v{u.version} • {u.personaName}
+                          </span>
+                          <span className="text-[10px] px-2 py-0.5 rounded-full bg-white/5 text-zinc-300">
+                            {u.category}
+                          </span>
+                          {u.syncedToGit && (
+                            <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                              GitHub ✓
+                            </span>
+                          )}
+                        </div>
+                        <button
+                          onClick={() => handleToggleUpgrade(u.id, !u.active)}
+                          className="text-[10px] px-2 py-0.5 rounded-lg bg-white/5 hover:bg-white/10 text-zinc-300"
+                        >
+                          {u.active ? "Disable" : "Enable"}
+                        </button>
+                      </div>
+                      <div className="text-xs font-semibold text-white">{u.title}</div>
+                      <p className="text-[11px] text-zinc-400">{u.lesson}</p>
+                      <div className="p-2 rounded-lg bg-purple-950/25 border border-purple-500/20 text-[11px] text-purple-200 font-mono">
+                        {u.promptPatch}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </section>
 
             {/* UserMemory Log */}

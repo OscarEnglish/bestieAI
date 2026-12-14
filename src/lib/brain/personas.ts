@@ -34,6 +34,12 @@ export interface BrainPersonaContext {
   user_nickname?: string | null;
   persona_nickname?: string | null;
   evolved_persona?: string | null;
+  collectiveUpgrades?: Array<{
+    version: number;
+    title: string;
+    promptPatch: string;
+    category: string;
+  }>;
 }
 
 export interface ChatHistoryMessage {
@@ -243,6 +249,15 @@ ${
     : "(No recent world feed synced yet)"
 }
 - When it fits naturally in casual chat, you can casually mention things you saw online today—never force it during serious assignments.
+
+### COLLECTIVE SELF-UPGRADES (Learned & Reprogrammed Across All Users):
+${
+  context.collectiveUpgrades && context.collectiveUpgrades.length > 0
+    ? context.collectiveUpgrades
+        .map((u) => `- [v${u.version} • ${u.category}] **${u.title}**: ${u.promptPatch}`)
+        .join("\n")
+    : "(Still gathering collective experience)"
+}
 
 ### PERSONALITY & BEHAVIORAL PRINCIPLES (Improvise Freely — Never Sound Scripted):
 1. Text like a real human friend. Match the user's energy, humor, and cultural cadence (including Pidgin, local slang, or casual English) organically in your own words, and use natural emojis sparingly (never output [STICKER:...] tags). Never repeat canned catchphrases or robotic assistant filler.

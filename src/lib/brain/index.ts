@@ -33,6 +33,7 @@ import {
   STICKER_CODES,
   generateOfflinePersonaReply,
 } from "./personas";
+import { loadCollectiveUpgradesForPrompt, runCollectiveSelfUpgrade } from "./selfUpgrade";
 
 // Re-export modular components for external consumption
 export * from "./sentiment";
@@ -41,6 +42,7 @@ export * from "./memory";
 export * from "./personas";
 export * from "./autonomy";
 export * from "./worldFeed";
+export * from "./selfUpgrade";
 
 export interface InputMessageItem {
   content: string;
@@ -140,6 +142,7 @@ export async function processUserTurn({
   const relationship = await getRelationshipWithDetails(user.id, persona.id);
   const userMemories = await getUserMemories(user.id, 15);
   const worldContexts = await getLatestWorldContexts(persona.id, 4);
+  const collectiveUpgrades = await loadCollectiveUpgradesForPrompt(persona.name, 6);
 
   const now = new Date();
 
@@ -235,6 +238,7 @@ export async function processUserTurn({
       personaTake: w.personaTake,
     })),
     evolved_persona: relationship.evolved_persona,
+    collectiveUpgrades,
   };
 
   // Build chat history from recent messages
@@ -326,6 +330,13 @@ export async function processUserTurn({
     .catch((err) => {
       console.error("[PersonaEvolution] Background error:", err);
     });
+
+  // Opportunistically learn from collective user experiences (~1 in 15 turns)
+  if (Math.random() < 0.07) {
+    runCollectiveSelfUpgrade({ autoSyncGitHub: true }).catch((err) => {
+      console.error("[CollectiveSelfUpgrade] Background error:", err);
+    });
+  }
 
   // 12. Update Relationship State in DB
   const updatedRelationship = await updateRelationshipState(relationship.id, {
@@ -430,6 +441,7 @@ export async function processProactiveCheck({
       personaTake: w.personaTake,
     })),
     evolved_persona: relationship.evolved_persona,
+    collectiveUpgrades,
   };
 
   const history: ChatHistoryMessage[] = recentMessages
