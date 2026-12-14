@@ -19,6 +19,8 @@ import {
 type AuthMode = "signin" | "signup" | "verify_signup" | "forgot" | "reset_otp";
 
 const REMEMBER_KEY = "bestie_remembered_identifier";
+const EPHEMERAL_KEY = "bestie_ephemeral_login";
+const SESSION_ACTIVE_KEY = "bestie_session_active";
 
 function LoginForm() {
   const router = useRouter();
@@ -67,27 +69,16 @@ function LoginForm() {
     setInfo(null);
   };
 
-  const resolveEmail = async (rawIdentifier: string): Promise<string> => {
-    const res = await fetch("/api/auth/resolve-identifier", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ identifier: rawIdentifier.trim() }),
-    });
-    const data = await res.json();
-    if (!res.ok || !data.email) {
-      throw new Error(data.error || "Could not find an account with that nickname or email.");
-    }
-    return data.email;
-  };
-
   const persistRememberPreference = (idValue: string) => {
     try {
       if (rememberMe) {
         localStorage.setItem(REMEMBER_KEY, idValue.trim());
-        sessionStorage.removeItem("bestie_session_only");
+        localStorage.removeItem(EPHEMERAL_KEY);
+        sessionStorage.setItem(SESSION_ACTIVE_KEY, "1");
       } else {
         localStorage.removeItem(REMEMBER_KEY);
-        sessionStorage.setItem("bestie_session_only", "1");
+        localStorage.setItem(EPHEMERAL_KEY, "1");
+        sessionStorage.setItem(SESSION_ACTIVE_KEY, "1");
       }
     } catch {
       // Ignore storage errors
@@ -110,22 +101,21 @@ function LoginForm() {
 
     try {
       setLoading(true);
-      const resolvedEmail = cleanId.includes("@") ? cleanId : await resolveEmail(cleanId);
-      const supabase = createClient();
-
-      const { error: signInError } = await supabase.auth.signInWithPassword({
-        email: resolvedEmail,
-        password,
+      const res = await fetch("/api/auth/signin", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ identifier: cleanId, password }),
       });
+      const data = await res.json();
 
-      if (signInError) {
-        if (signInError.message.toLowerCase().includes("email not confirmed")) {
-          setPendingEmail(resolvedEmail);
+      if (!res.ok) {
+        if (data?.needsVerification) {
+          setPendingEmail(cleanId);
           setMode("verify_signup");
-          setInfo(`Your email isn't verified yet. Enter the 6-digit code sent to ${resolvedEmail}.`);
+          setInfo(data.error);
           return;
         }
-        throw signInError;
+        throw new Error(data?.error || "Invalid nickname/email or password.");
       }
 
       persistRememberPreference(cleanId);
@@ -225,14 +215,17 @@ function LoginForm() {
 
     try {
       setLoading(true);
-      const supabase = createClient();
-      const { error: verifyError } = await supabase.auth.verifyOtp({
-        email: pendingEmail,
-        token: code,
-        type: "signup",
+      const res = await fetch("/api/auth/forgot-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "verify_signup",
+          identifier: pendingEmail,
+          otpCode: code,
+        }),
       });
-
-      if (verifyError) throw verifyError;
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || "Invalid or expired code.");
 
       if (pendingNickname) {
         await fetch("/api/auth/register-profile", {
@@ -257,13 +250,14 @@ function LoginForm() {
     if (!pendingEmail) return;
     try {
       setLoading(true);
-      const supabase = createClient();
-      const { error: resendErr } = await supabase.auth.resend({
-        type: "signup",
-        email: pendingEmail,
+      const res = await fetch("/api/auth/forgot-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "resend_signup", identifier: pendingEmail }),
       });
-      if (resendErr) throw resendErr;
-      setInfo(`New verification code sent to ${pendingEmail}.`);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || "Failed to resend code.");
+      setInfo(`New verification code sent to ${data.maskedEmail || "your email"}.`);
     } catch (err: any) {
       setError(err?.message || "Failed to resend code.");
     } finally {
@@ -283,26 +277,21 @@ function LoginForm() {
 
     try {
       setLoading(true);
-      const resolvedEmail = cleanId.includes("@") ? cleanId : await resolveEmail(cleanId);
-      const supabase = createClient();
-
-      const redirectUrl =
-        typeof window !== "undefined"
-          ? `${window.location.origin}/auth/callback?next=/set-password`
-          : undefined;
-
-      const { error: resetError } = await supabase.auth.resetPasswordForEmail(resolvedEmail, {
-        redirectTo: redirectUrl,
+      const res = await fetch("/api/auth/forgot-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "request", identifier: cleanId }),
       });
-      if (resetError) throw resetError;
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || "Could not send password reset email.");
 
-      setPendingEmail(resolvedEmail);
+      setPendingEmail(cleanId);
       setOtpCode("");
       setPassword("");
       setConfirmPassword("");
       setMode("reset_otp");
       setInfo(
-        `We sent a password reset code to ${resolvedEmail}. Enter the 6-digit code and your new password below.`
+        `If an account matches, we sent a recovery code to ${data.maskedEmail}. Enter the 6-digit code and your new password below.`
       );
     } catch (err: any) {
       setError(err?.message || "Could not send password reset email.");
@@ -330,18 +319,18 @@ function LoginForm() {
 
     try {
       setLoading(true);
-      const supabase = createClient();
-      const { error: verifyErr } = await supabase.auth.verifyOtp({
-        email: pendingEmail,
-        token: otpCode.trim(),
-        type: "recovery",
+      const res = await fetch("/api/auth/forgot-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "verify_reset",
+          identifier: pendingEmail,
+          otpCode: otpCode.trim(),
+          newPassword: password,
+        }),
       });
-      if (verifyErr) throw verifyErr;
-
-      const { error: updateErr } = await supabase.auth.updateUser({
-        password,
-      });
-      if (updateErr) throw updateErr;
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || "Invalid or expired reset code.");
 
       setMode("signin");
       setPassword("");

@@ -1,51 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
-import { findUserByIdentifier, isUsernameAvailable } from "@/lib/db/queries";
+import { isUsernameAvailable } from "@/lib/db/queries";
 
 /**
- * Resolves a nickname (username) or email into an email for password sign-in / recovery,
- * and checks nickname availability during sign-up.
+ * Checks nickname (username) availability during sign-up.
+ * Note: Nickname-to-email resolution for sign-in and password reset is handled
+ * strictly server-side in /api/auth/signin and /api/auth/forgot-password.
  */
-export async function POST(req: NextRequest) {
-  try {
-    const body = await req.json();
-    const identifier = typeof body?.identifier === "string" ? body.identifier.trim() : "";
-
-    if (!identifier) {
-      return NextResponse.json(
-        { error: "Please enter your nickname or email." },
-        { status: 400 }
-      );
-    }
-
-    const user = await findUserByIdentifier(identifier);
-    if (user) {
-      return NextResponse.json({
-        found: true,
-        email: user.email,
-        username: user.username || user.name || null,
-      });
-    }
-
-    if (identifier.includes("@")) {
-      return NextResponse.json({
-        found: false,
-        email: identifier,
-      });
-    }
-
-    return NextResponse.json(
-      { found: false, error: "No account found with that nickname. Try your email or create an account." },
-      { status: 404 }
-    );
-  } catch (error: any) {
-    console.error("Error in /api/auth/resolve-identifier POST:", error);
-    return NextResponse.json(
-      { error: error?.message || "Failed to resolve account." },
-      { status: 500 }
-    );
-  }
-}
-
 export async function GET(req: NextRequest) {
   try {
     const username = req.nextUrl.searchParams.get("username")?.trim() || "";

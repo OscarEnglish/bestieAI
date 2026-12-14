@@ -33,7 +33,7 @@ import {
   STICKER_CODES,
   generateOfflinePersonaReply,
 } from "./personas";
-import { loadCollectiveUpgradesForPrompt, runCollectiveSelfUpgrade } from "./selfUpgrade";
+import { loadCollectiveUpgradesForPrompt } from "./selfUpgrade";
 
 // Re-export modular components for external consumption
 export * from "./sentiment";
@@ -330,13 +330,6 @@ export async function processUserTurn({
     .catch((err) => {
       console.error("[PersonaEvolution] Background error:", err);
     });
-
-  // Opportunistically learn from collective user experiences (~1 in 15 turns)
-  if (Math.random() < 0.07) {
-    runCollectiveSelfUpgrade({ autoSyncGitHub: true }).catch((err) => {
-      console.error("[CollectiveSelfUpgrade] Background error:", err);
-    });
-  }
 
   // 12. Update Relationship State in DB
   const updatedRelationship = await updateRelationshipState(relationship.id, {

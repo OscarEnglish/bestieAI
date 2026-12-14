@@ -7,6 +7,7 @@ import { MessageList, MessageItem } from "@/components/chat/MessageList";
 import { LockoutBanner } from "@/components/chat/LockoutBanner";
 import { ChatInput } from "@/components/chat/ChatInput";
 import { CHAT_THEMES, ChatThemeId } from "@/components/chat/themes";
+import { createClient } from "@/lib/supabase/client";
 
 interface MemoryItem {
   id: string;
@@ -70,6 +71,23 @@ export default function BestieChatPage() {
   };
 
   useEffect(() => {
+    // Enforce "Remember me" off -> sign out when browser session restarts
+    try {
+      if (
+        localStorage.getItem("bestie_ephemeral_login") === "1" &&
+        !sessionStorage.getItem("bestie_session_active")
+      ) {
+        localStorage.removeItem("bestie_ephemeral_login");
+        const supabase = createClient();
+        supabase.auth.signOut().finally(() => {
+          window.location.href = "/login";
+        });
+        return;
+      }
+    } catch {
+      // Ignore storage errors
+    }
+
     scrollToBottom();
   }, [messages, isTyping]);
 

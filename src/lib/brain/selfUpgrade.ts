@@ -91,8 +91,11 @@ export async function runCollectiveSelfUpgrade(options?: {
   const transcript = exchanges
     .map((m) => {
       const speaker = m.role === "user" ? "User" : m.persona?.name || "AI";
-      // Basic anonymization: strip email-like strings
-      const safeContent = m.content.replace(/\S+@\S+\.\S+/g, "[email]");
+      // Scrub common PII (emails, URLs, phone numbers, long numeric IDs) before reflection
+      const safeContent = m.content
+        .replace(/\S+@\S+\.\S+/g, "[email]")
+        .replace(/https?:\/\/\S+/gi, "[url]")
+        .replace(/\+?\d[\d\s\-()]{6,}\d/g, "[number]");
       return `${speaker}: ${safeContent}`;
     })
     .join("\n");
@@ -169,7 +172,7 @@ GUARDRAILS:
       });
 
       let gitSync: { synced: boolean; method: string; commitSha?: string; error?: string } | undefined;
-      if (options?.autoSyncGitHub !== false) {
+      if (options?.autoSyncGitHub === true || Boolean(process.env.GITHUB_TOKEN?.trim())) {
         gitSync = await syncUpgradesToGitHub();
       }
 
