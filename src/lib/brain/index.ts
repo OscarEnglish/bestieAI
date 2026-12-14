@@ -411,6 +411,7 @@ export async function processProactiveCheck({
   // Fetch long-term memories & world contexts
   const userMemories = await getUserMemories(user.id, 10);
   const worldContexts = await getLatestWorldContexts(persona.id, 4);
+  const collectiveUpgrades = await loadCollectiveUpgradesForPrompt(persona.name, 6);
 
   const brainContext: BrainPersonaContext = {
     id: persona.id,
