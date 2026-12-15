@@ -11,7 +11,7 @@ import {
 } from "../db/queries";
 import { getGenAIClient, CANDIDATE_MODELS } from "./sentiment";
 
-export type ProactiveTrigger = "SILENCE" | "ROUTINE";
+export type ProactiveTrigger = "SILENCE" | "ROUTINE" | "RETURN_GREETING";
 
 export interface AutonomyResult {
   initiated: boolean;
@@ -145,8 +145,15 @@ Do NOT repeat old assignments or tasks from days ago—focus on the present mome
 `;
 
   const prompt =
-    trigger === "SILENCE"
-      ? `The user suddenly went quiet mid-conversation (45 seconds of silence).
+    trigger === "RETURN_GREETING"
+      ? `The user previously ended the last chat (e.g., said goodnight / bye) and just opened the DM again at ${currentTimeStr} (${timeOfDay}).
+User's personal texting & greeting style: "${user.styleSummary || "casual friend"}"
+Recent last messages:
+${historyChronological.slice(-4).map((m) => `${m.role}: ${m.content}`).join("\n")}
+
+Send the FIRST greeting to open the conversation naturally (1 short line, e.g. "morninggg, how was your night?" or "yo you're back, how'd you sleep?"), matching their greeting style and the time of day (${timeOfDay}).`
+      : trigger === "SILENCE"
+      ? `The user suddenly went quiet mid-conversation.
 Recent messages:
 ${historyChronological.map((m) => `${m.role}: ${m.content}`).join("\n") || "(Empty chat)"}
 
@@ -159,7 +166,14 @@ ${routineMemories.length > 0 ? routineMemories.map((m) => `- ${m.fact}`).join("\
 
   // Clean offline fallback if Gemini is unavailable
   if (!content) {
-    if (trigger === "SILENCE") {
+    if (trigger === "RETURN_GREETING") {
+      content =
+        timeOfDay === "Morning"
+          ? "morninggg, how was your night?"
+          : timeOfDay === "Afternoon"
+          ? "yo how's your afternoon going?"
+          : "yoo you're back, how's your evening?";
+    } else if (trigger === "SILENCE") {
       const joke = jokeAndNickMemories[0]?.fact;
       content = joke
         ? `Hey, you went quiet on me! Everything good, or are you distracted? (${joke})`

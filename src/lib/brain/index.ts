@@ -9,6 +9,7 @@ import {
   getRecentMessages,
   updateDynamicBoundary,
   getLatestWorldContexts,
+  setAiReactionOnMessage,
 } from "../db/queries";
 import {
   evaluateSentimentWithGemini,
@@ -70,6 +71,7 @@ export interface ProcessUserTurnResult {
   reply: string;
   replies: SavedMessageItem[];
   userMessages: SavedMessageItem[];
+  aiReaction?: { messageId: string; emoji: string } | null;
   cooldown_reason?: string | null;
   relationship: {
     id: string;
@@ -238,6 +240,7 @@ export async function processUserTurn({
       personaTake: w.personaTake,
     })),
     evolved_persona: relationship.evolved_persona,
+    user_style_summary: user.styleSummary,
     collectiveUpgrades,
   };
 
@@ -265,16 +268,34 @@ export async function processUserTurn({
     rejectionReason: stateResult.rejectionReason,
   });
 
-  // 10. Persist Generated Assistant Replies to SQLite
+  // 10. Persist Generated Assistant Replies (and parse optional [REACT:<emoji>] tag)
+  let aiReactionResult: { messageId: string; emoji: string } | null = null;
   const savedAssistantReplies: SavedMessageItem[] = [];
   for (let i = 0; i < assistantRepliesGenerated.length; i++) {
     const item = assistantRepliesGenerated[i];
+    let cleanContent = item.content;
+
+    if (i === 0) {
+      const reactMatch = cleanContent.match(/^\[REACT:([^\]]+)\]\s*/i);
+      if (reactMatch && reactMatch[1]) {
+        const emoji = reactMatch[1].trim();
+        cleanContent = cleanContent.replace(reactMatch[0], "").trim();
+        const lastUserMsg = savedUserMessages[savedUserMessages.length - 1];
+        if (lastUserMsg?.id) {
+          await setAiReactionOnMessage(lastUserMsg.id, emoji).catch(() => {});
+          aiReactionResult = { messageId: lastUserMsg.id, emoji };
+        }
+      }
+    }
+
+    if (!cleanContent) continue;
+
     const createdAssistantMsg = await saveMessage({
       relationshipStateId: relationship.id,
       userId: user.id,
       personaId: persona.id,
       role: "assistant",
-      content: item.content,
+      content: cleanContent,
       sentiment_score: evaluation.sentiment_score,
       replyToId: item.replyToId || null,
       timestamp: new Date(now.getTime() + 1000 + i * 300),
@@ -344,6 +365,7 @@ export async function processUserTurn({
     reply: savedAssistantReplies.map((r) => r.content).join("\n\n"),
     replies: savedAssistantReplies,
     userMessages: savedUserMessages,
+    aiReaction: aiReactionResult,
     cooldown_reason: evaluation.cooldown_reason || null,
     relationship: {
       id: updatedRelationship.id,
@@ -435,6 +457,7 @@ export async function processProactiveCheck({
       personaTake: w.personaTake,
     })),
     evolved_persona: relationship.evolved_persona,
+    user_style_summary: user.styleSummary,
     collectiveUpgrades,
   };
 

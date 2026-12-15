@@ -98,6 +98,22 @@ export async function GET(req: NextRequest) {
     const adminEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase();
     const isAdmin = Boolean(adminEmail && authUser.email?.toLowerCase() === adminEmail);
 
+    // Detect if the previous chat ended with goodnight/bye and enough time has passed to greet first
+    const msgs = relationship?.messages || [];
+    const lastMsg = msgs[msgs.length - 1];
+    const lastUserMsg = [...msgs].reverse().find((m) => m.role === "user");
+    const endedWithGoodnight = Boolean(
+      lastUserMsg &&
+        /\b(good\s?night|gn|nighty|sleep well|talk tomorrow|ttyl|catch you tomorrow|bye)\b/i.test(
+          lastUserMsg.content
+        )
+    );
+    const msSinceLast = lastMsg ? Date.now() - new Date(lastMsg.timestamp).getTime() : 0;
+    const shouldReturnGreeting =
+      endedWithGoodnight &&
+      msSinceLast >= 60 * 1000 &&
+      !isLocked;
+
     return NextResponse.json({
       status: "ready",
       user: { id: user.id, name: user.name },
@@ -105,6 +121,8 @@ export async function GET(req: NextRequest) {
       all_personas: allPersonas,
       relationship,
       user_memories: userMemories,
+      user_style_summary: user.styleSummary || null,
+      should_return_greeting: shouldReturnGreeting,
       is_locked: isLocked,
       is_admin: isAdmin,
       has_gemini_key: hasGeminiApiKey(),

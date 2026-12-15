@@ -248,9 +248,73 @@ export async function extractAndSyncMemories(params: {
   userMessage: string;
   assistantReply: string;
 }) {
-  return syncUserMemories({
+  await syncUserMemories({
     userId: params.userId,
     userMessage: params.userMessage,
     assistantReply: params.assistantReply,
   });
+
+  // Update per-user texting style summary in background
+  await updateUserStyleProfile(params.userId, params.userMessage);
+}
+
+/**
+ * Summarizes this specific user's texting style (slang, message length, greeting style, vibe)
+ * and stores it on User.styleSummary for that user only.
+ */
+export async function updateUserStyleProfile(userId: string, latestMessage: string) {
+  try {
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { styleSummary: true },
+    });
+
+    const recentUserMsgs = await prisma.message.findMany({
+      where: { userId, role: "user" },
+      orderBy: { timestamp: "desc" },
+      take: 10,
+      select: { content: true },
+    });
+
+    if (recentUserMsgs.length < 2) return;
+    // Update on message 2, 5, 10, or every 5th message so it stays fresh without burning quota
+    if (recentUserMsgs.length > 3 && recentUserMsgs.length % 4 !== 0) return;
+
+    const ai = getGenAIClient();
+    if (!ai) return;
+
+    const sampleTexts = recentUserMsgs
+      .map((m) => m.content)
+      .reverse()
+      .concat(latestMessage)
+      .slice(-10)
+      .join("\n- ");
+
+    const prompt = `Summarize this user's texting style in 1-2 short sentences (max 45 words) so their AI bestie can match their vibe:
+- Mention message length, slang/language (e.g. Nigerian Pidgin, casual English, lowercase), emoji usage, and how they greet/end chats.
+- Current summary: "${user?.styleSummary || "(none yet)"}"
+- Recent user texts:
+- ${sampleTexts}`;
+
+    for (const modelName of CANDIDATE_MODELS) {
+      try {
+        const res = await ai.models.generateContent({
+          model: modelName,
+          contents: prompt,
+        });
+        const text = res.text?.trim();
+        if (text) {
+          await prisma.user.update({
+            where: { id: userId },
+            data: { styleSummary: text.slice(0, 500) },
+          });
+          return;
+        }
+      } catch {
+        // try next
+      }
+    }
+  } catch (err) {
+    console.warn("[StyleProfile] Update skipped:", err);
+  }
 }

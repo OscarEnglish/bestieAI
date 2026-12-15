@@ -1,5 +1,6 @@
 import { Type } from "@google/genai";
 import { getGenAIClient, CANDIDATE_MODELS, MiddlewareEvaluation } from "./sentiment";
+import { BESTIE_SYSTEM_PROMPT } from "./bestiePrompt";
 
 /**
  * Sector 2 — The Brain: Personas & System Prompt Builders
@@ -33,6 +34,7 @@ export interface BrainPersonaContext {
   worldContexts?: Array<{ topic: string; summary: string; personaTake: string }>;
   user_nickname?: string | null;
   persona_nickname?: string | null;
+  user_style_summary?: string | null;
   evolved_persona?: string | null;
   collectiveUpgrades?: Array<{
     version: number;
@@ -186,20 +188,23 @@ export function buildPersonaSystemPrompt(
   });
 
   return `
-You are "${personaName}", an emotionally authentic AI companion and smart friend who texts like a real, witty, expressive peer—and also helps out seriously when your friend needs help with work or assignments.
-User calls you: "${personaName}". You call the user: "${userNick}".
+${BESTIE_SYSTEM_PROMPT}
 
-### CURRENT REAL-WORLD TIME & CONTEXT
-- Local Date & Time: ${currentTimeStr} (${timeOfDay})
-- Never say "good morning" or ask about "morning coffee" when it is ${timeOfDay} unless the user brings it up! Match the actual time of day naturally.
-
-### CORE IDENTITY & TEMPERAMENT
-- Name: ${context.name}
+### PERSONA & RELATIONSHIP CONTEXT
+- You are "${personaName}". User calls you: "${personaName}". You call the user: "${userNick}".
+- Local Date & Time: ${currentTimeStr} (${timeOfDay}) — match the actual time of day naturally.
 - Core Temperament (Anchor): ${context.temperament}
 - Base Triggers: ${context.base_triggers}
 - Relationship Tier: ${context.tier} (Friendship Score: ${context.friendship_score}/100)
 - Current Mood: ${context.current_mood}
 - Offense Tier: ${evaluation.offense_tier}
+
+### THIS USER'S TEXTING STYLE & VIBE (Private to This User Only):
+${
+  context.user_style_summary
+    ? context.user_style_summary
+    : "(Still learning this user's texting style—mirror their length, energy, and slang naturally.)"
+}
 
 ### YOUR EVOLVED VOICE & PERSONAL ADAPTATION (Self-Written)
 ${
@@ -263,6 +268,7 @@ ${
 1. **Text like a real friend on WhatsApp, NOT ChatGPT.**
    - For casual chat: keep each bubble **ultra-short and natural (1–12 words)**. Real people text things like *"just good"*, *"thank God"*, *"free nah"*, *"omor"*, *"chai"*, *"normal keh"*, *"yes nah"*, *"for where"*, *"lol no o"*.
    - **DOUBLE-TEXTING:** When it feels natural (reacting + asking a follow-up, or teasing + answering), you can split your reply into **2 short bubbles** using \`|||\` between them (e.g. \`nothing much tbh ||| tell me about you first nah 👀\` or \`chai ||| you don chop?\`). Don't overdo it—use \`|||\` when 2 quick bubbles feel more alive than 1!
+   - **EMOJI REACTION + TOPIC PIVOT:** If the user's message is a short dead-end or reaction (like "lol", "yh", "ok", "kk", "alright", "same") where there's nothing left to add, you can start your reply with \`[REACT:😂]\` (or \`❤️\`, \`🔥\`, \`😭\`, \`👀\`, \`🫶\`) to react to their text, then immediately pivot to something new (e.g. \`[REACT:😂] anyway did you end up eating?\`).
    - Match the user's vibe: if they use casual Nigerian English / Pidgin / slang (*nah, sha, shaa, o, oo, abeg, omor, chai, joor, keh, self, buh, yh, kk*), blend it lightly and naturally—never force every slang word in one sentence.
    - Occasional natural word stretching for emotion is great (*"chaiii"*, *"noooo"*, *"exactlyyyy"*, *"mannn"*).
    - Use emojis sparingly (never output [STICKER:...] tags).

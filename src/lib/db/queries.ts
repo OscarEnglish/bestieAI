@@ -720,10 +720,125 @@ export async function createCollectiveUpgrade(data: {
       title: data.title,
       lesson: data.lesson,
       promptPatch: data.promptPatch,
-      active: true,
+      status: "PENDING",
+      active: false, // Requires explicit admin approval before going live
       syncedToGit: false,
     },
   });
+}
+
+export async function reviewCollectiveUpgrade(
+  id: string,
+  decision: "APPROVED" | "REJECTED"
+) {
+  return prisma.collectiveUpgrade.update({
+    where: { id },
+    data: {
+      status: decision,
+      active: decision === "APPROVED",
+    },
+  });
+}
+
+// ==========================================
+// PER-USER STYLE, MEMORY DELETE, REACTIONS & ANONYMOUS FEEDBACK
+// ==========================================
+
+export async function updateUserStyleSummary(userId: string, styleSummary: string) {
+  return prisma.user.update({
+    where: { id: userId },
+    data: { styleSummary: styleSummary.trim().slice(0, 600) },
+  });
+}
+
+export async function deleteUserMemoryForUser(userId: string, memoryId: string) {
+  return prisma.userMemory.deleteMany({
+    where: { id: memoryId, userId },
+  });
+}
+
+export async function clearUserMemoriesAndStyle(userId: string) {
+  await prisma.userMemory.deleteMany({ where: { userId } });
+  await prisma.user.update({
+    where: { id: userId },
+    data: { styleSummary: null },
+  });
+}
+
+export async function setUserReactionOnMessage(
+  userId: string,
+  messageId: string,
+  emoji: string | null
+) {
+  const msg = await prisma.message.findFirst({
+    where: { id: messageId, userId },
+    select: { id: true },
+  });
+  if (!msg) return null;
+
+  return prisma.message.update({
+    where: { id: msg.id },
+    data: { userReaction: emoji },
+  });
+}
+
+export async function setAiReactionOnMessage(messageId: string, emoji: string | null) {
+  return prisma.message.update({
+    where: { id: messageId },
+    data: { aiReaction: emoji },
+  });
+}
+
+export async function saveReplyFeedback(data: {
+  personaName: string;
+  rating: "UP" | "DOWN";
+  tag?: string | null;
+}) {
+  return prisma.replyFeedback.create({
+    data: {
+      personaName: data.personaName,
+      rating: data.rating,
+      tag: data.tag || null,
+    },
+  });
+}
+
+export async function getAnonymousFeedbackPatterns() {
+  const [totalUp, totalDown, byPersona, recentTags] = await Promise.all([
+    prisma.replyFeedback.count({ where: { rating: "UP" } }),
+    prisma.replyFeedback.count({ where: { rating: "DOWN" } }),
+    prisma.replyFeedback.groupBy({
+      by: ["personaName", "rating"],
+      _count: { id: true },
+    }),
+    prisma.replyFeedback.groupBy({
+      by: ["tag", "rating"],
+      where: { tag: { not: null } },
+      _count: { id: true },
+    }),
+  ]);
+
+  const totalUsers = await prisma.user.count();
+  const totalMemories = await prisma.userMemory.count();
+
+  return {
+    totalUsers,
+    totalMemories,
+    feedback: {
+      up: totalUp,
+      down: totalDown,
+      byPersona: byPersona.map((p) => ({
+        personaName: p.personaName,
+        rating: p.rating,
+        count: p._count.id,
+      })),
+      tags: recentTags.map((t) => ({
+        tag: t.tag,
+        rating: t.rating,
+        count: t._count.id,
+      })),
+    },
+  };
 }
 
 export async function markCollectiveUpgradesSynced(ids: string[], commitSha: string) {

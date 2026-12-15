@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useRef } from "react";
-import { Sparkles, Brain, Key, X, ExternalLink } from "lucide-react";
+import { Sparkles, Brain, Key, X, ExternalLink, Trash2 } from "lucide-react";
 import { ChatHeader, PersonaInfo } from "@/components/chat/ChatHeader";
 import { MessageList, MessageItem } from "@/components/chat/MessageList";
 import { LockoutBanner } from "@/components/chat/LockoutBanner";
@@ -47,6 +47,8 @@ export default function BestieChatPage() {
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [savingKey, setSavingKey] = useState(false);
   const [memories, setMemories] = useState<MemoryItem[]>([]);
+  const [styleSummary, setStyleSummary] = useState<string | null>(null);
+  const [feedbackMap, setFeedbackMap] = useState<Record<string, "UP" | "DOWN">>({});
 
   // Replying state (swipe/quote)
   const [replyingTo, setReplyingTo] = useState<MessageItem | null>(null);
@@ -108,6 +110,7 @@ export default function BestieChatPage() {
       if (typeof data.has_gemini_key === "boolean") setHasGeminiKey(data.has_gemini_key);
       if (typeof data.is_admin === "boolean") setIsAdmin(data.is_admin);
       if (data.user_memories) setMemories(data.user_memories);
+      if (data.user_style_summary !== undefined) setStyleSummary(data.user_style_summary);
 
       if (data.relationship) {
         setMood(data.relationship.current_mood || "NEUTRAL");
@@ -124,6 +127,23 @@ export default function BestieChatPage() {
 
       if (typeof data.is_locked === "boolean") {
         setIsLocked(data.is_locked);
+      }
+
+      // If previous chat ended with goodnight/bye, AI greets user first on return
+      if (data.should_return_greeting && data.persona?.id) {
+        fetch("/api/proactive", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ personaId: data.persona.id, trigger: "RETURN_GREETING" }),
+        })
+          .then((r) => r.json())
+          .then((greet) => {
+            if (greet?.initiated && greet?.message) {
+              setMessages((prev) => [...prev, greet.message]);
+              lastActivityTimeRef.current = Date.now();
+            }
+          })
+          .catch(() => {});
       }
     } catch (err) {
       console.error("Error loading chat data:", err);
@@ -429,7 +449,11 @@ export default function BestieChatPage() {
             if (updated[idx].role === "user" && String(updated[idx].id || "").startsWith("user-")) {
               const match = data.userMessages[data.userMessages.length - 1 - savedIdx];
               if (match?.id) {
-                updated[idx] = { ...updated[idx], id: match.id };
+                const aiReact =
+                  data.aiReaction && data.aiReaction.messageId === match.id
+                    ? data.aiReaction.emoji
+                    : updated[idx].aiReaction;
+                updated[idx] = { ...updated[idx], id: match.id, aiReaction: aiReact };
                 savedIdx++;
               }
             }
@@ -447,6 +471,23 @@ export default function BestieChatPage() {
 
       if (typeof data.is_locked === "boolean") {
         setIsLocked(data.is_locked);
+      }
+
+      // If previous chat ended with goodnight/bye, AI greets user first on return
+      if (data.should_return_greeting && data.persona?.id) {
+        fetch("/api/proactive", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ personaId: data.persona.id, trigger: "RETURN_GREETING" }),
+        })
+          .then((r) => r.json())
+          .then((greet) => {
+            if (greet?.initiated && greet?.message) {
+              setMessages((prev) => [...prev, greet.message]);
+              lastActivityTimeRef.current = Date.now();
+            }
+          })
+          .catch(() => {});
       }
 
       if (data.cooldown_reason) {
@@ -551,6 +592,51 @@ export default function BestieChatPage() {
     processNextInQueue();
   };
 
+  const handleReactMessage = async (messageId: string, emoji: string) => {
+    setMessages((prev) =>
+      prev.map((m) => (m.id === messageId ? { ...m, userReaction: emoji || null } : m))
+    );
+    try {
+      await fetch("/api/chat/react", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ messageId, emoji: emoji || null }),
+      });
+    } catch {}
+  };
+
+  const handleFeedbackReply = async (messageId: string, rating: "UP" | "DOWN") => {
+    setFeedbackMap((prev) => ({ ...prev, [messageId]: rating }));
+    try {
+      await fetch("/api/feedback", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          personaName: persona?.name || "AI-1",
+          rating,
+          tag: rating === "UP" ? "natural" : "off_vibe",
+        }),
+      });
+      setToast(rating === "UP" ? "Thanks for the feedback!" : "Noted — we'll tune the vibe.");
+    } catch {}
+  };
+
+  const handleDeleteMemory = async (memoryId: string) => {
+    setMemories((prev) => prev.filter((m) => m.id !== memoryId));
+    try {
+      await fetch(`/api/memories?id=${encodeURIComponent(memoryId)}`, { method: "DELETE" });
+    } catch {}
+  };
+
+  const handleClearAllMemories = async () => {
+    setMemories([]);
+    setStyleSummary(null);
+    try {
+      await fetch("/api/memories?all=true", { method: "DELETE" });
+      setToast("All personal memories & style summary cleared.");
+    } catch {}
+  };
+
   const activeTheme = CHAT_THEMES[themeId] || CHAT_THEMES.midnight;
 
   return (
@@ -615,6 +701,9 @@ export default function BestieChatPage() {
           onScrollToQuotedMessage={scrollToQuotedMessage}
           onLoadHistory={() => setMessages(storedHistory)}
           hasStoredHistory={storedHistory.length > 0}
+          onReactMessage={handleReactMessage}
+          onFeedbackReply={handleFeedbackReply}
+          feedbackMap={feedbackMap}
           themeId={themeId}
           messagesEndRef={messagesEndRef}
         />
@@ -664,9 +753,18 @@ export default function BestieChatPage() {
             </div>
 
             <p className="text-xs text-[#8696a0] my-3">
-              Routines, preferences, inside jokes, and quirks dynamically remembered by{" "}
-              {persona?.name || "AI-1"}.
+              Personal facts &amp; texting style remembered by {persona?.name || "AI-1"} (private to your account only).
             </p>
+
+            {/* Per-User Texting Style Summary */}
+            <div className="mb-3 p-3 rounded-xl bg-emerald-950/30 border border-emerald-500/25">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-400 mb-1">
+                Your Texting Style
+              </div>
+              <p className="text-xs text-zinc-200">
+                {styleSummary || "Still learning your texting vibe—keep chatting!"}
+              </p>
+            </div>
 
             <div className="flex-1 overflow-y-auto space-y-2 pr-1">
               {memories.length === 0 ? (
@@ -679,13 +777,23 @@ export default function BestieChatPage() {
                     key={m.id}
                     className="p-3 rounded-xl bg-[#202c33] border border-[#2a3942] flex flex-col gap-1"
                   >
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-2">
                       <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#111b21] text-emerald-400 border border-emerald-500/20">
                         {m.category}
                       </span>
-                      <span className="text-[10px] text-[#8696a0]">
-                        Confidence: {Math.round(m.confidence * 100)}%
-                      </span>
+                      <div className="flex items-center gap-2">
+                        <span className="text-[10px] text-[#8696a0]">
+                          Confidence: {Math.round(m.confidence * 100)}%
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteMemory(m.id)}
+                          title="Delete this memory"
+                          className="p-1 rounded-lg text-zinc-400 hover:text-red-400 hover:bg-red-950/40 transition-colors"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </div>
                     <p className="text-xs text-[#e9edef] mt-0.5">{m.fact}</p>
                   </div>
@@ -693,7 +801,18 @@ export default function BestieChatPage() {
               )}
             </div>
 
-            <div className="pt-3 border-t border-[#222e35] flex justify-end">
+            <div className="pt-3 border-t border-[#222e35] flex items-center justify-between">
+              {(memories.length > 0 || styleSummary) ? (
+                <button
+                  type="button"
+                  onClick={handleClearAllMemories}
+                  className="px-3 py-1.5 rounded-xl bg-red-950/50 hover:bg-red-900/60 border border-red-500/30 text-xs font-semibold text-red-300"
+                >
+                  Clear All Memory
+                </button>
+              ) : (
+                <span />
+              )}
               <button
                 onClick={() => setShowMemoryModal(false)}
                 className="px-4 py-1.5 rounded-xl bg-[#202c33] hover:bg-[#2a3942] text-xs font-semibold text-[#e9edef]"

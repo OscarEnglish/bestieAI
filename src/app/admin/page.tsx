@@ -25,10 +25,22 @@ interface CollectiveUpgradeRow {
   title: string;
   lesson: string;
   promptPatch: string;
+  status: "PENDING" | "APPROVED" | "REJECTED";
   active: boolean;
   syncedToGit: boolean;
   gitCommitSha?: string | null;
   createdAt: string;
+}
+
+interface AnonymousPatterns {
+  totalUsers: number;
+  totalMemories: number;
+  feedback: {
+    up: number;
+    down: number;
+    byPersona: Array<{ personaName: string; rating: string; count: number }>;
+    tags: Array<{ tag: string | null; rating: string; count: number }>;
+  };
 }
 
 interface BoundaryRow {
@@ -99,6 +111,7 @@ export default function AdminTelemetryPage() {
   const [refreshing, setRefreshing] = useState(false);
   const [syncingPersonaId, setSyncingPersonaId] = useState<string | null>(null);
   const [upgrades, setUpgrades] = useState<CollectiveUpgradeRow[]>([]);
+  const [patterns, setPatterns] = useState<AnonymousPatterns | null>(null);
   const [githubConfigured, setGithubConfigured] = useState(false);
   const [evolving, setEvolving] = useState(false);
   const [pushingGit, setPushingGit] = useState(false);
@@ -134,6 +147,7 @@ export default function AdminTelemetryPage() {
       if (evoRes.ok) {
         const evoJson = await evoRes.json();
         setUpgrades(evoJson.upgrades || []);
+        setPatterns(evoJson.patterns || null);
         setGithubConfigured(Boolean(evoJson.github_configured));
       }
     } catch (err) {
@@ -198,6 +212,16 @@ export default function AdminTelemetryPage() {
     } finally {
       setPushingGit(false);
     }
+  };
+
+  const handleReviewUpgrade = async (id: string, action: "approve" | "reject") => {
+    await fetch("/api/brain/evolve", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action, id }),
+    });
+    setEvolveStatus(action === "approve" ? "Prompt suggestion approved and activated." : "Prompt suggestion rejected.");
+    await loadTelemetry(false);
   };
 
   const handleToggleUpgrade = async (id: string, active: boolean) => {
@@ -502,9 +526,30 @@ export default function AdminTelemetryPage() {
                 </div>
               )}
 
+              {patterns && (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  <div className="p-3 rounded-xl bg-black/25 border border-white/5">
+                    <div className="text-[10px] uppercase text-zinc-500">Total Users</div>
+                    <div className="text-lg font-bold text-white">{patterns.totalUsers}</div>
+                  </div>
+                  <div className="p-3 rounded-xl bg-black/25 border border-white/5">
+                    <div className="text-[10px] uppercase text-zinc-500">Stored Memories</div>
+                    <div className="text-lg font-bold text-emerald-300">{patterns.totalMemories}</div>
+                  </div>
+                  <div className="p-3 rounded-xl bg-black/25 border border-white/5">
+                    <div className="text-[10px] uppercase text-zinc-500">Thumbs Up</div>
+                    <div className="text-lg font-bold text-emerald-400">{patterns.feedback.up}</div>
+                  </div>
+                  <div className="p-3 rounded-xl bg-black/25 border border-white/5">
+                    <div className="text-[10px] uppercase text-zinc-500">Thumbs Down</div>
+                    <div className="text-lg font-bold text-red-400">{patterns.feedback.down}</div>
+                  </div>
+                </div>
+              )}
+
               {upgrades.length === 0 ? (
                 <div className="py-6 text-center text-xs text-zinc-500">
-                  No collective self-upgrades recorded yet. Click &ldquo;Self-Reprogram Now&rdquo; after chatting to synthesize lessons across users.
+                  No suggested prompt changes yet. Click &ldquo;Self-Reprogram Now&rdquo; to generate suggestions for your approval.
                 </div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -514,29 +559,46 @@ export default function AdminTelemetryPage() {
                       className={`p-3.5 rounded-xl border space-y-2 ${
                         u.active
                           ? "bg-black/30 border-purple-500/30"
-                          : "bg-black/15 border-white/5 opacity-60"
+                          : "bg-black/15 border-white/5 opacity-75"
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-500/20 text-purple-300 border border-purple-500/30">
                             v{u.version} • {u.personaName}
                           </span>
-                          <span className="text-[10px] px-2 py-0.5 rounded-full bg-white/5 text-zinc-300">
-                            {u.category}
+                          <span
+                            className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                              u.status === "APPROVED"
+                                ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
+                                : u.status === "REJECTED"
+                                ? "bg-red-500/15 text-red-300 border-red-500/30"
+                                : "bg-amber-500/15 text-amber-300 border-amber-500/30"
+                            }`}
+                          >
+                            {u.status || (u.active ? "APPROVED" : "PENDING")}
                           </span>
-                          {u.syncedToGit && (
-                            <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                              GitHub ✓
-                            </span>
-                          )}
                         </div>
-                        <button
-                          onClick={() => handleToggleUpgrade(u.id, !u.active)}
-                          className="text-[10px] px-2 py-0.5 rounded-lg bg-white/5 hover:bg-white/10 text-zinc-300"
-                        >
-                          {u.active ? "Disable" : "Enable"}
-                        </button>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            onClick={() => handleReviewUpgrade(u.id, "approve")}
+                            className="text-[10px] px-2 py-0.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30"
+                          >
+                            Approve
+                          </button>
+                          <button
+                            onClick={() => handleReviewUpgrade(u.id, "reject")}
+                            className="text-[10px] px-2 py-0.5 rounded-lg bg-red-500/20 hover:bg-red-500/30 text-red-300 border border-red-500/30"
+                          >
+                            Reject
+                          </button>
+                          <button
+                            onClick={() => handleToggleUpgrade(u.id, !u.active)}
+                            className="text-[10px] px-2 py-0.5 rounded-lg bg-white/5 hover:bg-white/10 text-zinc-300"
+                          >
+                            {u.active ? "Disable" : "Enable"}
+                          </button>
+                        </div>
                       </div>
                       <div className="text-xs font-semibold text-white">{u.title}</div>
                       <p className="text-[11px] text-zinc-400">{u.lesson}</p>

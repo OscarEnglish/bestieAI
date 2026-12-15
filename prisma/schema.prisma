@@ -36,6 +36,7 @@ model User {
   email              String              @unique
   username           String?             @unique // Unique nickname for sign-in on any device
   name               String?
+  styleSummary       String?             // Per-user texting style & greeting summary
   createdAt          DateTime            @default(now())
   updatedAt          DateTime            @updatedAt
 
@@ -50,15 +51,27 @@ model CollectiveUpgrade {
   personaName   String   @default("ALL") // "AI-1", "AI-2", or "ALL"
   category      String   // "CONVERSATION_STYLE" | "EMPATHY" | "BOUNDARY_WISDOM" | "SLANG_CULTURE"
   title         String
-  lesson        String   // What the AI learned from user experiences
-  promptPatch   String   // Self-written behavioral instruction injected into live prompts
-  active        Boolean  @default(true)
+  lesson        String   // Anonymized pattern learned across users
+  promptPatch   String   // Suggested behavioral instruction (requires admin approval)
+  status        String   @default("PENDING") // "PENDING" | "APPROVED" | "REJECTED"
+  active        Boolean  @default(false)
   syncedToGit   Boolean  @default(false)
   gitCommitSha  String?
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 
   @@index([active, personaName])
+  @@index([status])
+}
+
+model ReplyFeedback {
+  id          String   @id @default(cuid())
+  personaName String
+  rating      String   // "UP" | "DOWN"
+  tag         String?  // e.g. "natural", "funny", "too_botish", "off_vibe"
+  createdAt   DateTime @default(now())
+
+  @@index([personaName, rating])
 }
 
 model UserMemory {
@@ -145,6 +158,8 @@ model Message {
   role                String             // "user" | "assistant" | "system"
   content             String
   sentiment_score     Float              @default(0.0)
+  userReaction        String?            // Emoji reaction from user
+  aiReaction          String?            // Emoji reaction from AI
   timestamp           DateTime           @default(now())
 
   replyToId           String?

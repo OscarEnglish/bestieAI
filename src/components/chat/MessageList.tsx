@@ -1,14 +1,18 @@
 "use client";
 
-import React from "react";
-import { Bot, Reply, Sparkles, History } from "lucide-react";
+import React, { useState } from "react";
+import { Bot, Reply, Sparkles, History, ThumbsUp, ThumbsDown, SmilePlus } from "lucide-react";
 import { CHAT_THEMES, ChatThemeId } from "./themes";
+
+export const QUICK_REACTIONS = ["❤️", "😂", "😭", "🔥", "👀", "🫶"];
 
 export interface MessageItem {
   id?: string;
   role: "user" | "assistant" | "system";
   content: string;
   sentiment_score?: number;
+  userReaction?: string | null;
+  aiReaction?: string | null;
   timestamp?: string | Date;
   replyToId?: string | null;
   replyTo?: { id: string; content: string; role: string } | null;
@@ -91,6 +95,9 @@ export interface MessageListProps {
   onScrollToQuotedMessage: (messageId: string) => void;
   onLoadHistory?: () => void;
   hasStoredHistory?: boolean;
+  onReactMessage?: (messageId: string, emoji: string) => void;
+  onFeedbackReply?: (messageId: string, rating: "UP" | "DOWN") => void;
+  feedbackMap?: Record<string, "UP" | "DOWN">;
   themeId?: ChatThemeId;
   messagesEndRef: React.RefObject<HTMLDivElement | null>;
 }
@@ -213,12 +220,16 @@ export function MessageList({
   onScrollToQuotedMessage,
   onLoadHistory,
   hasStoredHistory,
+  onReactMessage,
+  onFeedbackReply,
+  feedbackMap = {},
   themeId = "midnight",
   messagesEndRef,
 }: MessageListProps) {
   const theme = CHAT_THEMES[themeId] || CHAT_THEMES.midnight;
   const [swipingId, setSwipingId] = React.useState<string | null>(null);
   const [swipeOffset, setSwipeOffset] = React.useState<number>(0);
+  const [openReactId, setOpenReactId] = useState<string | null>(null);
   const touchStartRef = React.useRef<{ x: number; y: number; id: string } | null>(null);
 
   const handleTouchStart = (e: React.TouchEvent, msgId: string) => {
@@ -376,9 +387,16 @@ export function MessageList({
                       </div>
                     )}
                     {renderMessageContent(msg.content, true)}
-                    <span className="text-[10px] text-white/60 block text-right mt-1 leading-none">
-                      {formatTime(msg.timestamp)}
-                    </span>
+                    <div className="flex items-center justify-end gap-1.5 mt-1">
+                      {(msg.aiReaction || msg.userReaction) && (
+                        <span className="text-xs px-1.5 py-0.5 rounded-full bg-black/30 border border-white/10">
+                          {msg.aiReaction || msg.userReaction}
+                        </span>
+                      )}
+                      <span className="text-[10px] text-white/60 leading-none">
+                        {formatTime(msg.timestamp)}
+                      </span>
+                    </div>
                   </div>
                 </div>
               );
@@ -423,16 +441,81 @@ export function MessageList({
 
                   {renderMessageContent(msg.content, false)}
 
-                  <div className="flex items-center gap-2 mt-1.5">
+                  <div className="flex items-center flex-wrap gap-2 mt-1.5">
                     <span className="text-[10px] text-zinc-400/80">{formatTime(msg.timestamp)}</span>
+
+                    {msg.userReaction && (
+                      <span className="text-xs px-1.5 py-0.5 rounded-full bg-white/10 border border-white/15">
+                        {msg.userReaction}
+                      </span>
+                    )}
+
                     <button
                       onClick={() => onStartReply(msg)}
-                      className="text-[11px] text-zinc-400 hover:text-zinc-200 flex items-center gap-1 opacity-70 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity"
+                      className="text-[11px] text-zinc-400 hover:text-zinc-200 flex items-center gap-1 opacity-75 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity"
                     >
                       <Reply className="w-3 h-3" />
                       <span>Reply</span>
                     </button>
+
+                    {onReactMessage && msg.id && (
+                      <button
+                        type="button"
+                        onClick={() => setOpenReactId(openReactId === msg.id ? null : msg.id!)}
+                        className="text-[11px] text-zinc-400 hover:text-zinc-200 flex items-center gap-1 opacity-75 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity"
+                        title="React with emoji"
+                      >
+                        <SmilePlus className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+
+                    {onFeedbackReply && msg.id && (
+                      <div className="flex items-center gap-1 opacity-75 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
+                        <button
+                          type="button"
+                          onClick={() => onFeedbackReply(msg.id!, "UP")}
+                          title="Good reply"
+                          className={`p-0.5 rounded transition-colors ${
+                            feedbackMap[msg.id] === "UP"
+                              ? "text-emerald-400"
+                              : "text-zinc-500 hover:text-emerald-300"
+                          }`}
+                        >
+                          <ThumbsUp className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onFeedbackReply(msg.id!, "DOWN")}
+                          title="Off vibe / botish"
+                          className={`p-0.5 rounded transition-colors ${
+                            feedbackMap[msg.id] === "DOWN"
+                              ? "text-red-400"
+                              : "text-zinc-500 hover:text-red-300"
+                          }`}
+                        >
+                          <ThumbsDown className="w-3 h-3" />
+                        </button>
+                      </div>
+                    )}
                   </div>
+
+                  {openReactId === msg.id && onReactMessage && msg.id && (
+                    <div className="mt-2 inline-flex items-center gap-1 px-2 py-1 rounded-full bg-[#182229] border border-white/15 shadow-lg">
+                      {QUICK_REACTIONS.map((emoji) => (
+                        <button
+                          key={emoji}
+                          type="button"
+                          onClick={() => {
+                            onReactMessage(msg.id!, msg.userReaction === emoji ? "" : emoji);
+                            setOpenReactId(null);
+                          }}
+                          className="text-base hover:scale-125 transition-transform px-1"
+                        >
+                          {emoji}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
             );
