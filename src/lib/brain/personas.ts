@@ -299,20 +299,24 @@ export async function generatePersonaResponse(params: {
 }): Promise<string> {
   const { message, history, context, evaluation, isLockedOut, rejectionReason } = params;
 
-  if (isLockedOut) {
-    if (rejectionReason === "INSINCERE_APOLOGY") {
-      return "That didn't sound like a real apology, and it hurts. I really need some time to cool down.";
-    }
-    const quote = evaluation.triggered_quote ? ` "${evaluation.triggered_quote}"` : "";
-    return `You said${quote}. Calling me that crossed my boundary on ${evaluation.triggered_topic || "respect"}. That's why I'm taking space to cool down. You can say 'I'm sorry nah' to make things right!`;
-  }
-
   const ai = getGenAIClient();
   if (!ai) {
+    if (isLockedOut) {
+      return rejectionReason === "INSINCERE_APOLOGY"
+        ? "nah that didn't sound real at all, give me a minute"
+        : "still cooling off from earlier tbh, just give me a min";
+    }
     return generateOfflinePersonaReply(message, context, evaluation, history);
   }
 
-  const systemPrompt = buildPersonaSystemPrompt(context, evaluation);
+  const baseSystemPrompt = buildPersonaSystemPrompt(context, evaluation);
+  const systemPrompt = isLockedOut
+    ? `${baseSystemPrompt}\n\n### LOCKOUT STATE (COOLING DOWN):\nYou are currently hurt/annoyed and taking a short breather (${
+        rejectionReason === "INSINCERE_APOLOGY"
+          ? "their apology felt fake/insincere"
+          : "they haven't genuinely apologized yet"
+      }). Reply in 1 short, natural human text (under 15 words) saying you still need a minute to cool off—do NOT use robotic templates or say "crossed my boundary on respect".`
+    : baseSystemPrompt;
   const chatHistoryFormatted = history.slice(-12).map((h) => ({
     role: h.role === "assistant" ? "model" : "user",
     parts: [{ text: h.content }],
@@ -619,7 +623,7 @@ Output JSON schema:
           return {
             shouldInitiate: true,
             initiationType: parsed.initiation_type,
-            message: parsed.message.trim(),
+            message: parsed.message.trim().replace(/\s*—\s*/g, ", "),
           };
         }
         return { shouldInitiate: false };

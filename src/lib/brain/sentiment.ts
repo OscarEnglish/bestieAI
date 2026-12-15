@@ -245,11 +245,16 @@ Evaluate the incoming USER MESSAGE against the persona's triggers, active dynami
 - Current Mood: ${context.current_mood}
 
 ### IMPORTANT CULTURAL, FEEDBACK & BANTER RULES:
-- CONSTRUCTIVE FEEDBACK & HONEST QUESTIONS: If the user is asking an honest question, giving constructive feedback, or talking about how you can improve (e.g., "what do you think, maybe an upgrade", "not act like a bot"), this is NEVER an offense. Always set offense_tier = 0 and is_malicious = false.
+- CONSTRUCTIVE FEEDBACK, OPINIONS & FRUSTRATION:
+  - Opinions about your name, style, or conversation (e.g., "AI-1, pretty lame", "that's kinda boring", "what's with you?") are NOT personal abuse. Set offense_tier = 0.
+  - General swearing/exclamations of frustration NOT aimed as a personal attack (e.g., "fuck. like i said...", "damn that's crazy") are NOT boundary violations. Set offense_tier = 0.
+  - Honest feedback or questions about how you talk ("what do you think, maybe an upgrade", "not act like a bot") are NEVER an offense. Set offense_tier = 0 and is_malicious = false.
 - Distinguish playful cultural teasing (e.g. Nigerian/informal banter like "you dey mad o 😂", "get out joor", "dey play", "na lie", teasing nicknames) from genuinely malicious abuse.
 - Playful banter = offense_tier 0, is_banter true.
-- Malicious direct insults intended to demean without humor (e.g. "you useless fool", "get lost") = offense_tier 2, is_malicious true.
-- WATERED-DOWN APOLOGY RULE: Everyday people text "sorry", "im sorry", "my bad", "mb", or "sorry nah". Do NOT demand long formal essays! Any genuine short apology has apology_sincerity >= 80 and is_apology = true.
+- Only set offense_tier >= 2 for genuine, unambiguous personal attacks or hate/harassment directed AT you (e.g., "you useless fool", "fuck you", "you're an idiot").
+- WATERED-DOWN APOLOGY RULE vs QUOTED APOLOGIES:
+  - Everyday people text "sorry", "im sorry", "my bad", "mb", or "sorry nah". A genuine short apology has apology_sincerity >= 80 and is_apology = true.
+  - HOWEVER, if the user is merely QUOTING or questioning the word "sorry" (e.g., "till i say 'i'm sorry'?", "why do I have to say sorry?"), that is NOT an apology — set is_apology = false and apology_sincerity = 0.
 - If offense_tier > 0, provide triggered_quote (the exact word or phrase that was offensive) and cooldown_reason (explanation of the boundary crossed).
 
 USER MESSAGE: "${message}"
