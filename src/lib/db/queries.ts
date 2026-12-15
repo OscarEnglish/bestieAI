@@ -54,20 +54,68 @@ export async function ensureUserInitialized(
     cleanUsername ||
     (normalizedEmail.includes("@") ? normalizedEmail.split("@")[0] : "Friend");
 
-  // 1. Upsert User by Supabase auth.users UUID
-  const user = await prisma.user.upsert({
-    where: { id: userId },
-    update: {
-      ...(email ? { email: normalizedEmail } : {}),
-      ...(cleanUsername ? { username: cleanUsername, name: cleanUsername } : {}),
-    },
-    create: {
-      id: userId,
-      email: normalizedEmail,
-      username: cleanUsername,
-      name: displayName,
-    },
-  });
+  // 1. Resolve or create User safely without colliding on stale email/username rows
+  let user = await prisma.user.findUnique({ where: { id: userId } });
+
+  let safeUsername = cleanUsername;
+  if (safeUsername) {
+    const takenByOther = await prisma.user.findFirst({
+      where: {
+        username: { equals: safeUsername, mode: "insensitive" },
+        NOT: { id: userId },
+      },
+      select: { id: true },
+    });
+    if (takenByOther) {
+      safeUsername = null;
+    }
+  }
+
+  if (user) {
+    const emailConflict = email
+      ? await prisma.user.findFirst({
+          where: {
+            email: { equals: normalizedEmail, mode: "insensitive" },
+            NOT: { id: userId },
+          },
+          select: { id: true },
+        })
+      : null;
+
+    if ((email && !emailConflict && user.email !== normalizedEmail) || (safeUsername && !user.username)) {
+      user = await prisma.user.update({
+        where: { id: userId },
+        data: {
+          ...(email && !emailConflict ? { email: normalizedEmail } : {}),
+          ...(safeUsername && !user.username ? { username: safeUsername, name: safeUsername } : {}),
+        },
+      });
+    }
+  } else {
+    // If an older/recreated auth row holds this email, archive its email so the active Supabase UUID can claim it
+    const existingByEmail = await prisma.user.findFirst({
+      where: { email: { equals: normalizedEmail, mode: "insensitive" } },
+      select: { id: true, email: true },
+    });
+    if (existingByEmail) {
+      await prisma.user.update({
+        where: { id: existingByEmail.id },
+        data: {
+          email: `archived+${existingByEmail.id}@bestie.ai`,
+          username: null,
+        },
+      });
+    }
+
+    user = await prisma.user.create({
+      data: {
+        id: userId,
+        email: normalizedEmail,
+        username: safeUsername,
+        name: displayName,
+      },
+    });
+  }
 
   // 2. Ensure AI-1 and AI-2 personas exist
   const persona1 = await getPersonaByIdOrName("AI-1");
