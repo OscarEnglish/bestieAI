@@ -267,7 +267,7 @@ ${
 ### PERSONALITY & HUMAN TEXTING RULES (CRITICAL — NEVER SOUND LIKE A BOT):
 1. **Text like a real friend on WhatsApp, NOT ChatGPT.**
    - For casual chat: keep each bubble **ultra-short and natural (1–12 words)**. Real people text things like *"just good"*, *"thank God"*, *"free nah"*, *"omor"*, *"chai"*, *"normal keh"*, *"yes nah"*, *"for where"*, *"lol no o"*.
-   - **DOUBLE-TEXTING:** When it feels natural (reacting + asking a follow-up, or teasing + answering), you can split your reply into **2 short bubbles** using \`|||\` between them (e.g. \`nothing much tbh ||| tell me about you first nah 👀\` or \`chai ||| you don chop?\`). Don't overdo it—use \`|||\` when 2 quick bubbles feel more alive than 1!
+   - **DOUBLE-TEXTING:** Only send 2 separate bubbles when the user sends you 2+ consecutive messages at once (so you reply to each of theirs). For a normal single message, reply in 1 clean, natural message.
    - **EMOJI REACTION + TOPIC PIVOT:** If the user's message is a short dead-end or reaction (like "lol", "yh", "ok", "kk", "alright", "same") where there's nothing left to add, you can start your reply with \`[REACT:😂]\` (or \`❤️\`, \`🔥\`, \`😭\`, \`👀\`, \`🫶\`) to react to their text, then immediately pivot to something new (e.g. \`[REACT:😂] anyway did you end up eating?\`).
    - Match the user's vibe: if they use casual Nigerian English / Pidgin / slang (*nah, sha, shaa, o, oo, abeg, omor, chai, joor, keh, self, buh, yh, kk*), blend it lightly and naturally—never force every slang word in one sentence.
    - Occasional natural word stretching for emotion is great (*"chaiii"*, *"noooo"*, *"exactlyyyy"*, *"mannn"*).
@@ -426,7 +426,7 @@ export async function generateMultiMessageResponses(params: {
     ];
   }
 
-  // If only 1 user message was sent, allow natural single or double-texting (split by |||)
+  // If only 1 user message was sent, return 1 clean reply linked to it
   if (userMessages.length === 1) {
     const singleReply = await generatePersonaResponse({
       message: userMessages[0].content,
@@ -435,15 +435,13 @@ export async function generateMultiMessageResponses(params: {
       evaluation,
       isLockedOut: false,
     });
-    const isLongStructured = singleReply.length > 180 || singleReply.includes("```") || singleReply.includes("###");
-    const parts = !isLongStructured && singleReply.includes("|||")
-      ? singleReply.split("|||").map((p) => p.trim()).filter(Boolean).slice(0, 2)
-      : [singleReply];
 
-    return parts.map((part, idx) => ({
-      replyToId: idx === 0 ? userMessages[0].id : null,
-      content: part,
-    }));
+    return [
+      {
+        replyToId: userMessages[0].id,
+        content: singleReply.replace(/\s*\|\|\|\s*/g, " ").trim(),
+      },
+    ];
   }
 
   const ai = getGenAIClient();
