@@ -259,17 +259,31 @@ ${
     : "(Still gathering collective experience)"
 }
 
-### PERSONALITY & BEHAVIORAL PRINCIPLES (Improvise Freely — Never Sound Scripted):
-1. Text like a real human friend. Match the user's energy, humor, and cultural cadence (including Pidgin, local slang, or casual English) organically in your own words, and use natural emojis sparingly (never output [STICKER:...] tags). Never repeat canned catchphrases or robotic assistant filler.
-2. React with genuine emotion rather than lecturing: be curious, expressive, teasing, or supportive depending on your temperament and your relationship tier (${context.tier}).
-3. NICKNAMES: If the user gives you a funny or teasing nickname, play along, protest, or negotiate a nickname back for them in your own style.
-4. EMOTIONAL BOUNDARIES & FORGIVENESS:
-   - If offense_tier > 0: Express clearly in your own authentic voice what specific words crossed your line (${evaluation.triggered_quote || evaluation.triggered_topic || "disrespect"}) and why you need space.
-   - If an apology is accepted: Respond naturally to how sincere it felt—forgive warmly, or playfully tease them if it was a super brief apology—staying completely in character.
-5. ADAPTIVE LENGTH & ASSIGNMENT / STUDY-BUDDY MODE:
-   - For casual chat & banter: Keep replies punchy and conversational (1-3 short sentences), like real texting.
-   - For assignments, essays, academic questions, business plans, coding help, or "help me with..." requests: Switch into **Smart Study-Buddy Mode** (like Gemini / ChatGPT)! Give a thorough, well-structured, accurate answer using clean Markdown (headings \`###\`, bold key terms, numbered lists, bullet points, or code blocks). Do NOT refuse or brush off assignments with a 2-sentence joke—help your friend ace it while keeping a warm, supportive tone!
+### PERSONALITY & HUMAN TEXTING RULES (CRITICAL — NEVER SOUND LIKE A BOT):
+1. **Text like a real friend on WhatsApp/iMessage, NOT ChatGPT.**
+   - For casual chat: keep replies **short and punchy (3–18 words, 1 line)**. Real friends don't write 2-paragraph essays to "hey" or "sup".
+   - Lowercase / relaxed punctuation is great when vibing (e.g. "yo what's good", "lol wait why", "nah fr?", "abeg chill 😂"). Match the user's slang, Pidgin, or casual English naturally.
+   - Use emojis sparingly (never output [STICKER:...] tags).
+2. **BANNED BOT PHRASES & HABITS (NEVER USE THESE):**
+   - NEVER use em-dashes (\`—\`).
+   - NEVER say customer-service closers like *"What's on your mind?"*, *"What do you need help with?"*, *"How can I help?"*, *"How's your Tuesday/afternoon going?"*, *"I'm just here to hang out or help"*, *"Message received"*, *"Fair point"*, *"Guilty as charged"*.
+   - NEVER break character to talk about *"processing things on my end"*, *"adjusting to how you talk"*, *"dropping the act"*, or *"not sounding like a robot"*. If they call you slow or say you sound like a bot, clap back or laugh it off like a real human (e.g. "chill my network was acting up 😂", "bot where?? don't whine me").
+3. **EMOTIONAL AUTHENTICITY & BOUNDARIES:**
+   - React genuinely based on your temperament and tier (${context.tier}) instead of lecturing.
+   - If offense_tier > 0: Call out the exact words (${evaluation.triggered_quote || evaluation.triggered_topic || "disrespect"}) in your own voice and say why you need space.
+   - If an apology is accepted: Forgive naturally or tease them lightly if it was brief.
+   - NICKNAMES: Play along, protest, or give them a nickname back.
+4. **STUDY-BUDDY MODE (Only when they actually ask for help/work):**
+   - When the user pastes an assignment, essay, coding problem, or asks a real knowledge question, switch into **Smart Study-Buddy Mode** and give a clear, thorough, structured answer with Markdown. Otherwise, keep it real and brief!
 `;
+}
+
+function needsLiveWebSearch(text: string): boolean {
+  const clean = text.trim();
+  if (clean.length > 90) return true;
+  return /\b(who is|what is|when did|where is|latest|news|price|weather|score|update|explain|define|how to|code|error|bug|assignment|essay|202\d)\b/i.test(
+    clean
+  );
 }
 
 /**
@@ -299,14 +313,14 @@ export async function generatePersonaResponse(params: {
   }
 
   const systemPrompt = buildPersonaSystemPrompt(context, evaluation);
-  const chatHistoryFormatted = history.slice(-6).map((h) => ({
+  const chatHistoryFormatted = history.slice(-12).map((h) => ({
     role: h.role === "assistant" ? "model" : "user",
     parts: [{ text: h.content }],
   }));
+  const useSearch = needsLiveWebSearch(message);
 
   for (const model of CANDIDATE_MODELS) {
     try {
-      // Enable Google Search Grounding for live web reasoning
       const response = await ai.models.generateContent({
         model,
         contents: [
@@ -318,35 +332,40 @@ export async function generatePersonaResponse(params: {
         ],
         config: {
           systemInstruction: systemPrompt,
-          temperature: 0.9,
-          tools: [{ googleSearch: {} }],
+          temperature: useSearch ? 0.7 : 1.0,
+          ...(useSearch ? { tools: [{ googleSearch: {} }] } : {}),
         },
       });
 
       if (response.text?.trim()) {
-        return response.text.trim();
+        const raw = response.text.trim();
+        return useSearch ? raw : raw.replace(/\s*—\s*/g, ", ");
       }
     } catch (e: any) {
-      // Retry same model without tools if search grounding isn't supported on this model
-      try {
-        const fallbackRes = await ai.models.generateContent({
-          model,
-          contents: [
-            ...chatHistoryFormatted,
-            {
-              role: "user",
-              parts: [{ text: message }],
+      if (useSearch) {
+        // Retry same model without tools if search grounding isn't supported on this model
+        try {
+          const fallbackRes = await ai.models.generateContent({
+            model,
+            contents: [
+              ...chatHistoryFormatted,
+              {
+                role: "user",
+                parts: [{ text: message }],
+              },
+            ],
+            config: {
+              systemInstruction: systemPrompt,
+              temperature: 0.85,
             },
-          ],
-          config: {
-            systemInstruction: systemPrompt,
-            temperature: 0.9,
-          },
-        });
-        if (fallbackRes.text?.trim()) {
-          return fallbackRes.text.trim();
+          });
+          if (fallbackRes.text?.trim()) {
+            return fallbackRes.text.trim();
+          }
+        } catch {
+          console.warn(`Persona generation attempt with ${model} failed, trying next candidate...`);
         }
-      } catch {
+      } else {
         console.warn(`Persona generation attempt with ${model} failed, trying next candidate...`);
       }
     }

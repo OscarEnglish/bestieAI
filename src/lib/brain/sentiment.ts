@@ -221,6 +221,19 @@ export async function evaluateSentimentWithGemini(
     return heuristicSentimentEvaluation(message, context);
   }
 
+  // Fast-path obvious short, harmless casual messages when NEUTRAL (saves ~1-2s per text)
+  const cleanMsg = message.trim();
+  if (context.current_mood === "NEUTRAL" && cleanMsg.length <= 45) {
+    const heuristic = heuristicSentimentEvaluation(cleanMsg, context);
+    const maybeSensitive =
+      /\b(hate|fuck|bitch|stupid|idiot|fool|mad|crazy|trash|useless|shut up|get lost|sorry|my bad|sry|apolog|lie|lying|fake)\b/i.test(
+        cleanMsg
+      );
+    if (heuristic.offense_tier === 0 && !heuristic.is_apology && !maybeSensitive) {
+      return heuristic;
+    }
+  }
+
   const prompt = `
 You are the Sentiment, Boundary, and Relationship Safety Evaluator for Bestie AI.
 Evaluate the incoming USER MESSAGE against the persona's triggers, active dynamic boundaries, and relationship context.
