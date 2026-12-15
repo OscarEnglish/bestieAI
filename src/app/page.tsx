@@ -30,6 +30,7 @@ export default function BestieChatPage() {
   const [persona, setPersona] = useState<PersonaInfo | null>(null);
   const [allPersonas, setAllPersonas] = useState<PersonaInfo[]>([]);
   const [hasGeminiKey, setHasGeminiKey] = useState<boolean>(true);
+  const [isAdmin, setIsAdmin] = useState<boolean>(false);
 
   const [loading, setLoading] = useState(false);
   const [isTyping, setIsTyping] = useState(false);
@@ -102,6 +103,7 @@ export default function BestieChatPage() {
       if (data.all_personas) setAllPersonas(data.all_personas);
       if (data.persona) setPersona(data.persona);
       if (typeof data.has_gemini_key === "boolean") setHasGeminiKey(data.has_gemini_key);
+      if (typeof data.is_admin === "boolean") setIsAdmin(data.is_admin);
       if (data.user_memories) setMemories(data.user_memories);
 
       if (data.relationship) {
@@ -512,7 +514,7 @@ export default function BestieChatPage() {
   const activeTheme = CHAT_THEMES[themeId] || CHAT_THEMES.midnight;
 
   return (
-    <div className={`h-screen w-full flex flex-col ${activeTheme.shellBg} font-sans selection:bg-emerald-500 selection:text-white overflow-hidden`}>
+    <div className={`h-[100dvh] w-full flex flex-col ${activeTheme.shellBg} font-sans selection:bg-emerald-500 selection:text-white overflow-hidden`}>
       {/* Toast Alert */}
       {toast && (
         <div className="fixed top-5 left-1/2 -translate-x-1/2 z-50 animate-in fade-in slide-in-from-top-4 duration-300">
@@ -543,6 +545,7 @@ export default function BestieChatPage() {
           mood={mood}
           isTyping={isTyping}
           isLocked={isLocked}
+          isAdmin={isAdmin}
           hasGeminiKey={hasGeminiKey}
           onReset={handleDevReset}
           resetting={resetting}

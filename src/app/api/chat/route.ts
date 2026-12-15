@@ -95,6 +95,9 @@ export async function GET(req: NextRequest) {
         new Date(relationship.cooldown_until) > new Date()
     );
 
+    const adminEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase();
+    const isAdmin = Boolean(adminEmail && authUser.email?.toLowerCase() === adminEmail);
+
     return NextResponse.json({
       status: "ready",
       user: { id: user.id, name: user.name },
@@ -103,6 +106,7 @@ export async function GET(req: NextRequest) {
       relationship,
       user_memories: userMemories,
       is_locked: isLocked,
+      is_admin: isAdmin,
       has_gemini_key: hasGeminiApiKey(),
     });
   } catch (error: any) {

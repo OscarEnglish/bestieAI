@@ -174,7 +174,7 @@ export function ChatInput({
   };
 
   return (
-    <footer className={`shrink-0 ${theme.barBg} border-t border-white/10 z-20 transition-colors duration-500`}>
+    <footer className={`shrink-0 ${theme.barBg} border-t border-white/10 z-20 transition-colors duration-500 pb-[env(safe-area-inset-bottom)]`}>
       <div className="max-w-3xl mx-auto w-full">
         {/* Replying-To Card Preview */}
         {replyingTo && (
@@ -331,10 +331,10 @@ export function ChatInput({
               onKeyDown={handleKeyDown}
               placeholder={
                 isLocked
-                  ? "Type a sincere apology ('I'm sorry nah', 'my bad')..."
-                  : "Ask anything, paste an assignment, or just vibe..."
+                  ? "Type an apology ('I'm sorry nah')..."
+                  : "Message Bestie AI..."
               }
-              className="flex-1 text-sm bg-transparent text-zinc-100 placeholder-zinc-500 py-2 focus:outline-none resize-none max-h-36 overflow-y-auto"
+              className="flex-1 text-base sm:text-sm leading-5 bg-transparent text-zinc-100 placeholder-zinc-500 py-2 focus:outline-none resize-none max-h-36 overflow-y-auto"
             />
 
             {/* Send Button */}

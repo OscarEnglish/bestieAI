@@ -33,6 +33,7 @@ export interface ChatHeaderProps {
   mood: "NEUTRAL" | "ANNOYED" | "ANGRY";
   isTyping: boolean;
   isLocked: boolean;
+  isAdmin?: boolean;
   hasGeminiKey: boolean;
   onReset: () => void;
   resetting: boolean;
@@ -55,6 +56,7 @@ export function ChatHeader({
   mood,
   isTyping,
   isLocked,
+  isAdmin = false,
   hasGeminiKey,
   onReset,
   resetting,
@@ -149,8 +151,8 @@ export function ChatHeader({
       </div>
 
       {/* Right: Actions & Tools */}
-      <div className="flex items-center gap-1.5 relative">
-        {!hasGeminiKey && (
+      <div className="flex items-center gap-1 sm:gap-1.5 relative">
+        {isAdmin && !hasGeminiKey && (
           <button
             onClick={onOpenKeyModal}
             className="hidden sm:flex items-center gap-1 text-[11px] font-medium text-amber-300 bg-amber-950/60 border border-amber-500/50 px-2 py-1 rounded-lg hover:bg-amber-900/60 transition-colors"
@@ -171,15 +173,17 @@ export function ChatHeader({
           </button>
         )}
 
-        {/* Quick Dev Reset Button */}
-        <button
-          onClick={onReset}
-          disabled={resetting}
-          title="Dev Reset (Clear Cooldown & Reset Mood)"
-          className="p-2 rounded-full text-[#aebac1] hover:text-[#e9edef] hover:bg-[#374248] transition-colors"
-        >
-          <RotateCcw className={`w-4 h-4 text-red-400 ${resetting ? "animate-spin" : ""}`} />
-        </button>
+        {/* Quick Dev Reset Button (Admin Only) */}
+        {isAdmin && (
+          <button
+            onClick={onReset}
+            disabled={resetting}
+            title="Dev Reset (Clear Cooldown & Reset Mood)"
+            className="p-2 rounded-full text-[#aebac1] hover:text-[#e9edef] hover:bg-[#374248] transition-colors"
+          >
+            <RotateCcw className={`w-4 h-4 text-red-400 ${resetting ? "animate-spin" : ""}`} />
+          </button>
+        )}
 
         {/* More Menu Toggle */}
         <button
@@ -221,18 +225,20 @@ export function ChatHeader({
               </div>
             )}
 
-            {/* Dev Reset */}
-            <button
-              onClick={() => {
-                onReset();
-                setShowMenu(false);
-              }}
-              disabled={resetting}
-              className="w-full px-3 py-2 text-left text-xs text-[#e9edef] hover:bg-[#111b21] flex items-center gap-2.5 transition-colors"
-            >
-              <RotateCcw className={`w-4 h-4 text-red-400 ${resetting ? "animate-spin" : ""}`} />
-              <span>Dev Reset (Clear Cooldown)</span>
-            </button>
+            {/* Dev Reset (Admin Only) */}
+            {isAdmin && (
+              <button
+                onClick={() => {
+                  onReset();
+                  setShowMenu(false);
+                }}
+                disabled={resetting}
+                className="w-full px-3 py-2 text-left text-xs text-[#e9edef] hover:bg-[#111b21] flex items-center gap-2.5 transition-colors"
+              >
+                <RotateCcw className={`w-4 h-4 text-red-400 ${resetting ? "animate-spin" : ""}`} />
+                <span>Dev Reset (Clear Cooldown)</span>
+              </button>
+            )}
 
             {/* Learned Memories */}
             <button
@@ -273,56 +279,61 @@ export function ChatHeader({
               </div>
             )}
 
-            {/* Simulate Routine Check-In */}
-            {onSimulateRoutine && (
-              <button
-                onClick={() => {
-                  onSimulateRoutine();
-                  setShowMenu(false);
-                }}
-                className="w-full px-3 py-2 text-left text-xs text-[#e9edef] hover:bg-[#111b21] flex items-center gap-2.5 transition-colors"
-              >
-                <BellRing className="w-4 h-4 text-sky-400" />
-                <span>Simulate Routine Check-In</span>
-              </button>
+            {/* Admin-Only Tools */}
+            {isAdmin && (
+              <>
+                {/* Simulate Routine Check-In */}
+                {onSimulateRoutine && (
+                  <button
+                    onClick={() => {
+                      onSimulateRoutine();
+                      setShowMenu(false);
+                    }}
+                    className="w-full px-3 py-2 text-left text-xs text-[#e9edef] hover:bg-[#111b21] flex items-center gap-2.5 transition-colors"
+                  >
+                    <BellRing className="w-4 h-4 text-sky-400" />
+                    <span>Simulate Routine Check-In</span>
+                  </button>
+                )}
+
+                {/* Sync World Feed */}
+                {onSyncWorldFeed && (
+                  <button
+                    onClick={() => {
+                      onSyncWorldFeed();
+                      setShowMenu(false);
+                    }}
+                    disabled={syncingWorld}
+                    className="w-full px-3 py-2 text-left text-xs text-[#e9edef] hover:bg-[#111b21] flex items-center gap-2.5 transition-colors disabled:opacity-50"
+                  >
+                    <Globe className={`w-4 h-4 text-cyan-400 ${syncingWorld ? "animate-spin" : ""}`} />
+                    <span>{syncingWorld ? "Syncing World Feed..." : "Sync World Feed"}</span>
+                  </button>
+                )}
+
+                {/* Admin Telemetry Link */}
+                <Link
+                  href="/admin"
+                  onClick={() => setShowMenu(false)}
+                  className="w-full px-3 py-2 text-left text-xs text-[#e9edef] hover:bg-[#111b21] flex items-center gap-2.5 transition-colors"
+                >
+                  <Activity className="w-4 h-4 text-purple-400" />
+                  <span>Admin Telemetry</span>
+                </Link>
+
+                {/* Gemini API Key */}
+                <button
+                  onClick={() => {
+                    onOpenKeyModal();
+                    setShowMenu(false);
+                  }}
+                  className="w-full px-3 py-2 text-left text-xs text-[#e9edef] hover:bg-[#111b21] flex items-center gap-2.5 transition-colors"
+                >
+                  <Key className="w-4 h-4 text-amber-400" />
+                  <span>Configure Gemini API Key</span>
+                </button>
+              </>
             )}
-
-            {/* Sync World Feed */}
-            {onSyncWorldFeed && (
-              <button
-                onClick={() => {
-                  onSyncWorldFeed();
-                  setShowMenu(false);
-                }}
-                disabled={syncingWorld}
-                className="w-full px-3 py-2 text-left text-xs text-[#e9edef] hover:bg-[#111b21] flex items-center gap-2.5 transition-colors disabled:opacity-50"
-              >
-                <Globe className={`w-4 h-4 text-cyan-400 ${syncingWorld ? "animate-spin" : ""}`} />
-                <span>{syncingWorld ? "Syncing World Feed..." : "Sync World Feed"}</span>
-              </button>
-            )}
-
-            {/* Admin Telemetry Link */}
-            <Link
-              href="/admin"
-              onClick={() => setShowMenu(false)}
-              className="w-full px-3 py-2 text-left text-xs text-[#e9edef] hover:bg-[#111b21] flex items-center gap-2.5 transition-colors"
-            >
-              <Activity className="w-4 h-4 text-purple-400" />
-              <span>Admin Telemetry</span>
-            </Link>
-
-            {/* Gemini API Key */}
-            <button
-              onClick={() => {
-                onOpenKeyModal();
-                setShowMenu(false);
-              }}
-              className="w-full px-3 py-2 text-left text-xs text-[#e9edef] hover:bg-[#111b21] flex items-center gap-2.5 transition-colors"
-            >
-              <Key className="w-4 h-4 text-amber-400" />
-              <span>Configure Gemini API Key</span>
-            </button>
 
             {/* Logout */}
             <button
