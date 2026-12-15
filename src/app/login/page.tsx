@@ -164,12 +164,17 @@ function LoginForm() {
         throw new Error(availData.error || "That nickname is already taken. Pick another one.");
       }
 
-      // 2. Sign up directly with email + password + nickname metadata (no redirect required)
+      // 2. Sign up directly with email + password + nickname metadata
       const supabase = createClient();
+      const redirectUrl =
+        typeof window !== "undefined"
+          ? `${window.location.origin}/auth/callback?next=/`
+          : undefined;
       const { data, error: signUpError } = await supabase.auth.signUp({
         email: cleanEmail,
         password,
         options: {
+          emailRedirectTo: redirectUrl,
           data: {
             username: cleanNick,
             nickname: cleanNick,
