@@ -162,6 +162,13 @@ export function ChatInput({
   }, [emojiCategory, emojiSearch]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    const isTouchDevice =
+      typeof window !== "undefined" &&
+      window.matchMedia("(pointer: coarse)").matches;
+    if (isTouchDevice) {
+      // On mobile phones, Return/Enter creates a new paragraph; use the Send button to send
+      return;
+    }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       onSendMessage();
@@ -327,7 +334,11 @@ export function ChatInput({
               ref={inputRef}
               rows={1}
               value={input}
-              onChange={(e) => setInput(e.target.value)}
+              onChange={(e) => {
+                setInput(e.target.value);
+                e.target.style.height = "auto";
+                e.target.style.height = `${Math.min(e.target.scrollHeight, 144)}px`;
+              }}
               onKeyDown={handleKeyDown}
               placeholder={
                 isLocked

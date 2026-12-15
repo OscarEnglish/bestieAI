@@ -284,7 +284,7 @@ export async function getRelationshipWithDetails(userId: string, personaId: stri
     include: {
       boundaries: true,
       messages: {
-        orderBy: { timestamp: "asc" },
+        orderBy: { timestamp: "desc" },
         take: 50,
         include: {
           replyTo: {
@@ -309,7 +309,7 @@ export async function getRelationshipWithDetails(userId: string, personaId: stri
       include: {
         boundaries: true,
         messages: {
-          orderBy: { timestamp: "asc" },
+          orderBy: { timestamp: "desc" },
           take: 50,
           include: {
             replyTo: {
@@ -338,7 +338,7 @@ export async function getRelationshipWithDetails(userId: string, personaId: stri
       include: {
         boundaries: true,
         messages: {
-          orderBy: { timestamp: "asc" },
+          orderBy: { timestamp: "desc" },
           take: 50,
           include: {
             replyTo: {
@@ -348,6 +348,11 @@ export async function getRelationshipWithDetails(userId: string, personaId: stri
         },
       },
     });
+  }
+
+  // Reverse latest 50 messages into chronological order
+  if (relationship.messages && relationship.messages.length > 0) {
+    relationship.messages = relationship.messages.slice().reverse();
   }
 
   return relationship;
@@ -470,6 +475,17 @@ export async function saveMessage(data: {
   replyToId?: string | null;
   timestamp?: Date;
 }) {
+  let validReplyToId: string | null = null;
+  if (data.replyToId) {
+    const parentExists = await prisma.message.findUnique({
+      where: { id: data.replyToId },
+      select: { id: true },
+    });
+    if (parentExists) {
+      validReplyToId = parentExists.id;
+    }
+  }
+
   return prisma.message.create({
     data: {
       relationshipStateId: data.relationshipStateId,
@@ -478,7 +494,7 @@ export async function saveMessage(data: {
       role: data.role,
       content: data.content,
       sentiment_score: data.sentiment_score ?? 0.0,
-      replyToId: data.replyToId || null,
+      replyToId: validReplyToId,
       timestamp: data.timestamp ?? new Date(),
     },
     include: {

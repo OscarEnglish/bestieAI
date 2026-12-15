@@ -217,6 +217,37 @@ export function MessageList({
   messagesEndRef,
 }: MessageListProps) {
   const theme = CHAT_THEMES[themeId] || CHAT_THEMES.midnight;
+  const [swipingId, setSwipingId] = React.useState<string | null>(null);
+  const [swipeOffset, setSwipeOffset] = React.useState<number>(0);
+  const touchStartRef = React.useRef<{ x: number; y: number; id: string } | null>(null);
+
+  const handleTouchStart = (e: React.TouchEvent, msgId: string) => {
+    const t = e.touches[0];
+    if (!t) return;
+    touchStartRef.current = { x: t.clientX, y: t.clientY, id: msgId };
+    setSwipingId(msgId);
+  };
+
+  const handleTouchMove = (e: React.TouchEvent) => {
+    if (!touchStartRef.current) return;
+    const t = e.touches[0];
+    if (!t) return;
+    const dx = t.clientX - touchStartRef.current.x;
+    const dy = t.clientY - touchStartRef.current.y;
+    // Ignore vertical scroll gestures
+    if (Math.abs(dy) > Math.abs(dx) && Math.abs(dx) < 16) return;
+    const clamped = Math.max(-56, Math.min(56, dx));
+    setSwipeOffset(clamped);
+  };
+
+  const handleTouchEnd = (msg: MessageItem) => {
+    if (Math.abs(swipeOffset) >= 40) {
+      onStartReply(msg);
+    }
+    touchStartRef.current = null;
+    setSwipingId(null);
+    setSwipeOffset(0);
+  };
   const formatTime = (ts?: string | Date) => {
     if (!ts) return "";
     const d = new Date(ts);
@@ -266,7 +297,7 @@ export function MessageList({
 
   return (
     <main
-      className={`flex-1 overflow-y-auto px-4 py-6 transition-all duration-700 ${
+      className={`flex-1 overflow-y-auto overflow-x-hidden px-3 sm:px-4 py-6 transition-all duration-700 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden ${
         isAngry
           ? "bg-gradient-to-br from-red-950 via-[#1f0909] to-[#120606]"
           : theme.mainBg
@@ -310,11 +341,17 @@ export function MessageList({
             const isHighlighted = highlightedMessageId === msg.id;
 
             if (isUser) {
+              const rowKey = msg.id || `user-${index}`;
+              const offset = swipingId === rowKey ? swipeOffset : 0;
               return (
                 <div
-                  key={msg.id || index}
+                  key={rowKey}
                   id={`msg-${msg.id}`}
-                  className={`group flex items-end justify-end gap-2 transition-all duration-300 ${
+                  onTouchStart={(e) => handleTouchStart(e, rowKey)}
+                  onTouchMove={handleTouchMove}
+                  onTouchEnd={() => handleTouchEnd(msg)}
+                  style={offset !== 0 ? { transform: `translateX(${offset}px)` } : undefined}
+                  className={`group flex items-end justify-end gap-2 transition-transform duration-150 ${
                     isHighlighted ? "scale-[1.01] brightness-125" : ""
                   }`}
                 >
@@ -339,16 +376,25 @@ export function MessageList({
                       </div>
                     )}
                     {renderMessageContent(msg.content, true)}
+                    <span className="text-[10px] text-white/60 block text-right mt-1 leading-none">
+                      {formatTime(msg.timestamp)}
+                    </span>
                   </div>
                 </div>
               );
             }
 
+            const aiRowKey = msg.id || `ai-${index}`;
+            const aiOffset = swipingId === aiRowKey ? swipeOffset : 0;
             return (
               <div
-                key={msg.id || index}
+                key={aiRowKey}
                 id={`msg-${msg.id}`}
-                className={`group flex items-start gap-3.5 transition-all duration-300 ${
+                onTouchStart={(e) => handleTouchStart(e, aiRowKey)}
+                onTouchMove={handleTouchMove}
+                onTouchEnd={() => handleTouchEnd(msg)}
+                style={aiOffset !== 0 ? { transform: `translateX(${aiOffset}px)` } : undefined}
+                className={`group flex items-start gap-3.5 transition-transform duration-150 ${
                   isHighlighted ? "scale-[1.01] brightness-125" : ""
                 }`}
               >
@@ -377,11 +423,11 @@ export function MessageList({
 
                   {renderMessageContent(msg.content, false)}
 
-                  <div className="flex items-center gap-2 mt-1.5 opacity-0 group-hover:opacity-100 transition-opacity">
-                    <span className="text-[10px] text-zinc-500">{formatTime(msg.timestamp)}</span>
+                  <div className="flex items-center gap-2 mt-1.5">
+                    <span className="text-[10px] text-zinc-400/80">{formatTime(msg.timestamp)}</span>
                     <button
                       onClick={() => onStartReply(msg)}
-                      className="text-[11px] text-zinc-500 hover:text-zinc-200 flex items-center gap-1"
+                      className="text-[11px] text-zinc-400 hover:text-zinc-200 flex items-center gap-1 opacity-70 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity"
                     >
                       <Reply className="w-3 h-3" />
                       <span>Reply</span>

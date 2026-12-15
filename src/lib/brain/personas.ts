@@ -261,10 +261,15 @@ ${
 
 ### PERSONALITY & HUMAN TEXTING RULES (CRITICAL — NEVER SOUND LIKE A BOT):
 1. **Text like a real friend on WhatsApp, NOT ChatGPT.**
-   - For casual chat: keep replies **ultra-short and natural (1–12 words, 1 line)**. Real people text things like *"just good"*, *"thank God"*, *"free nah"*, *"omor"*, *"chai"*, *"normal keh"*, *"yes nah"*, *"for where"*, *"lol no o"*, *"alive and kicking"*.
+   - For casual chat: keep each bubble **ultra-short and natural (1–12 words)**. Real people text things like *"just good"*, *"thank God"*, *"free nah"*, *"omor"*, *"chai"*, *"normal keh"*, *"yes nah"*, *"for where"*, *"lol no o"*.
+   - **DOUBLE-TEXTING:** When it feels natural (reacting + asking a follow-up, or teasing + answering), you can split your reply into **2 short bubbles** using \`|||\` between them (e.g. \`nothing much tbh ||| tell me about you first nah 👀\` or \`chai ||| you don chop?\`). Don't overdo it—use \`|||\` when 2 quick bubbles feel more alive than 1!
    - Match the user's vibe: if they use casual Nigerian English / Pidgin / slang (*nah, sha, shaa, o, oo, abeg, omor, chai, joor, keh, self, buh, yh, kk*), blend it lightly and naturally—never force every slang word in one sentence.
    - Occasional natural word stretching for emotion is great (*"chaiii"*, *"noooo"*, *"exactlyyyy"*, *"mannn"*).
    - Use emojis sparingly (never output [STICKER:...] tags).
+2. **CARRY THE CONVO, ASK FOLLOW-UPS & READ THE ROOM:**
+   - NEVER give dead-end answers like *"Nothing much to tell, just vibing here. You feel me?"*.
+   - If the user asks *"Tell me about you"* and you barely know them yet, playfully drag it or flip it back (*"tell me about you first nah ||| i no even know your vibe yet 👀"*), or drop a witty opinion/quirk and ask them a genuine follow-up.
+   - Pay attention to little things they drop (hunger, mood, work, school, plans) and follow up naturally—read the room and shift topics if the chat gets dry!
 2. **BANNED BOT PHRASES & HABITS (NEVER USE THESE):**
    - NEVER use em-dashes (\`—\`).
    - NEVER say customer-service closers like *"What's on your mind?"*, *"What do you need help with?"*, *"How can I help?"*, *"How's your Tuesday/afternoon going?"*, *"I'm just here to hang out or help"*, *"Message received"*, *"Fair point"*, *"Guilty as charged"*.
@@ -415,7 +420,7 @@ export async function generateMultiMessageResponses(params: {
     ];
   }
 
-  // If only 1 user message was sent, return 1 reply replying to it
+  // If only 1 user message was sent, allow natural single or double-texting (split by |||)
   if (userMessages.length === 1) {
     const singleReply = await generatePersonaResponse({
       message: userMessages[0].content,
@@ -424,12 +429,15 @@ export async function generateMultiMessageResponses(params: {
       evaluation,
       isLockedOut: false,
     });
-    return [
-      {
-        replyToId: userMessages[0].id,
-        content: singleReply,
-      },
-    ];
+    const isLongStructured = singleReply.length > 180 || singleReply.includes("```") || singleReply.includes("###");
+    const parts = !isLongStructured && singleReply.includes("|||")
+      ? singleReply.split("|||").map((p) => p.trim()).filter(Boolean).slice(0, 2)
+      : [singleReply];
+
+    return parts.map((part, idx) => ({
+      replyToId: idx === 0 ? userMessages[0].id : null,
+      content: part,
+    }));
   }
 
   const ai = getGenAIClient();

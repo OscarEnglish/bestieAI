@@ -39,6 +39,7 @@ export default function BestieChatPage() {
   const [syncingWorld, setSyncingWorld] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [countdown, setCountdown] = useState<string>("");
+  const [viewportHeight, setViewportHeight] = useState<number | null>(null);
 
   // Modals
   const [showMemoryModal, setShowMemoryModal] = useState(false);
@@ -116,8 +117,8 @@ export default function BestieChatPage() {
 
         if (data.relationship.messages && Array.isArray(data.relationship.messages)) {
           setStoredHistory(data.relationship.messages);
-          // Launch with an open blank sheet for clean testing
-          setMessages([]);
+          // Automatically restore latest messages so refreshing never wipes your active chat
+          setMessages(data.relationship.messages);
         }
       }
 
@@ -139,6 +140,21 @@ export default function BestieChatPage() {
         setThemeId(savedTheme);
       }
     } catch {}
+
+    // Track iOS/Android visualViewport so the chat shrinks cleanly above the keyboard with zero gap
+    const vv = typeof window !== "undefined" ? window.visualViewport : null;
+    if (!vv) return;
+    const syncViewport = () => {
+      setViewportHeight(vv.height);
+      if (window.scrollY !== 0) window.scrollTo(0, 0);
+    };
+    syncViewport();
+    vv.addEventListener("resize", syncViewport);
+    vv.addEventListener("scroll", syncViewport);
+    return () => {
+      vv.removeEventListener("resize", syncViewport);
+      vv.removeEventListener("scroll", syncViewport);
+    };
   }, []);
 
   const handleSelectTheme = (nextTheme: ChatThemeId) => {
@@ -404,6 +420,24 @@ export default function BestieChatPage() {
       const data = await res.json();
       if (typeof data.has_gemini_key === "boolean") setHasGeminiKey(data.has_gemini_key);
 
+      // Replace optimistic user-* IDs with real persisted DB IDs so swipe-replies never fail FK
+      if (Array.isArray(data.userMessages) && data.userMessages.length > 0) {
+        setMessages((prev) => {
+          const updated = [...prev];
+          let savedIdx = 0;
+          for (let idx = updated.length - 1; idx >= 0 && savedIdx < data.userMessages.length; idx--) {
+            if (updated[idx].role === "user" && String(updated[idx].id || "").startsWith("user-")) {
+              const match = data.userMessages[data.userMessages.length - 1 - savedIdx];
+              if (match?.id) {
+                updated[idx] = { ...updated[idx], id: match.id };
+                savedIdx++;
+              }
+            }
+          }
+          return updated;
+        });
+      }
+
       if (data.relationship) {
         setMood(data.relationship.current_mood || "NEUTRAL");
         setTier(data.relationship.tier || "Acquaintance");
@@ -520,7 +554,10 @@ export default function BestieChatPage() {
   const activeTheme = CHAT_THEMES[themeId] || CHAT_THEMES.midnight;
 
   return (
-    <div className={`h-[100dvh] w-full flex flex-col ${activeTheme.shellBg} font-sans selection:bg-emerald-500 selection:text-white overflow-hidden`}>
+    <div
+      style={viewportHeight ? { height: `${viewportHeight}px` } : undefined}
+      className={`h-[100dvh] w-full flex flex-col ${activeTheme.shellBg} font-sans selection:bg-emerald-500 selection:text-white overflow-hidden`}
+    >
       {/* Toast Alert */}
       {toast && (
         <div className="fixed top-5 left-1/2 -translate-x-1/2 z-50 animate-in fade-in slide-in-from-top-4 duration-300">
