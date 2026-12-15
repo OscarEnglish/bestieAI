@@ -56,11 +56,13 @@ export default function BestieChatPage() {
   const isProcessingQueueRef = useRef<boolean>(false);
   const lastActivityTimeRef = useRef<number>(Date.now());
   const hasUnsentInputRef = useRef<boolean>(false);
+  const proactiveSentThisIdleRef = useRef<boolean>(false);
 
   useEffect(() => {
     hasUnsentInputRef.current = input.trim().length > 0;
     if (input.length > 0) {
       lastActivityTimeRef.current = Date.now();
+      proactiveSentThisIdleRef.current = false;
     }
   }, [input]);
 
@@ -201,7 +203,7 @@ export default function BestieChatPage() {
     return () => clearInterval(interval);
   }, [cooldownUntil]);
 
-  // 45-second idle Silence Detector during active NEUTRAL sessions
+  // 5-minute idle Silence Detector (fires at most once per idle stretch)
   useEffect(() => {
     const inactivityInterval = setInterval(async () => {
       if (
@@ -210,12 +212,14 @@ export default function BestieChatPage() {
         loading ||
         isTyping ||
         messages.length === 0 ||
-        hasUnsentInputRef.current
+        hasUnsentInputRef.current ||
+        proactiveSentThisIdleRef.current
       ) {
         return;
       }
       const elapsed = (Date.now() - lastActivityTimeRef.current) / 1000;
-      if (elapsed >= 45 && elapsed <= 52) {
+      if (elapsed >= 300) {
+        proactiveSentThisIdleRef.current = true;
         lastActivityTimeRef.current = Date.now();
         try {
           const res = await fetch("/api/proactive", {
@@ -239,7 +243,7 @@ export default function BestieChatPage() {
           console.error("Proactive silence check-in failed:", err);
         }
       }
-    }, 5000);
+    }, 15000);
 
     return () => clearInterval(inactivityInterval);
   }, [mood, isLocked, loading, isTyping, messages.length, persona?.id]);
@@ -485,6 +489,7 @@ export default function BestieChatPage() {
     setInput("");
     setReplyingTo(null);
     lastActivityTimeRef.current = Date.now();
+    proactiveSentThisIdleRef.current = false;
 
     outgoingQueueRef.current.push(rawText);
     processNextInQueue();
@@ -506,6 +511,7 @@ export default function BestieChatPage() {
     setMessages((prev) => [...prev, optimisticMessage]);
     setReplyingTo(null);
     lastActivityTimeRef.current = Date.now();
+    proactiveSentThisIdleRef.current = false;
 
     outgoingQueueRef.current.push(stickerText);
     processNextInQueue();

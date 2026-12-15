@@ -273,14 +273,14 @@ export function MessageList({
       }`}
       style={isAngry ? undefined : theme.ambientStyle}
     >
-      <div className="max-w-3xl mx-auto space-y-6">
+      <div className="max-w-3xl mx-auto min-h-full flex flex-col justify-end space-y-4">
         {initialLoading ? (
-          <div className="flex flex-col items-center justify-center h-64 text-zinc-400 space-y-2">
+          <div className="flex flex-col items-center justify-center my-auto h-64 text-zinc-400 space-y-2">
             <div className="w-7 h-7 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin" />
             <p className="text-xs">Preparing your workspace...</p>
           </div>
         ) : messages.length === 0 ? (
-          <div className="flex flex-col items-center justify-center min-h-[52vh] text-center px-4 space-y-4">
+          <div className="flex flex-col items-center justify-center my-auto min-h-[52vh] text-center px-4 space-y-4">
             <div className="w-12 h-12 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400">
               <Sparkles className="w-6 h-6" />
             </div>
