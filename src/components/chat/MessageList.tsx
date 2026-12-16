@@ -109,6 +109,8 @@ export interface MessageListProps {
   themeId?: ChatThemeId;
   aiAvatar?: AiAvatarId;
   customWallpaper?: string | null;
+  wallpaperDim?: number;
+  userDisplayName?: string;
   messagesEndRef: React.RefObject<HTMLDivElement | null>;
 }
 
@@ -240,6 +242,8 @@ export function MessageList({
   themeId = "midnight",
   aiAvatar = "teddy",
   customWallpaper = null,
+  wallpaperDim = 62,
+  userDisplayName = "You",
   messagesEndRef,
 }: MessageListProps) {
   const theme = CHAT_THEMES[themeId] || CHAT_THEMES.midnight;
@@ -369,11 +373,17 @@ export function MessageList({
         isAngry
           ? undefined
           : customWallpaper
-          ? {
-              backgroundImage: `linear-gradient(rgba(8, 12, 20, 0.62), rgba(8, 12, 20, 0.72)), url(${customWallpaper})`,
-              backgroundSize: "cover",
-              backgroundPosition: "center",
-            }
+          ? (() => {
+              const dim = Math.max(0, Math.min(90, wallpaperDim ?? 62)) / 100;
+              return {
+                backgroundImage: `linear-gradient(rgba(8, 12, 20, ${dim}), rgba(8, 12, 20, ${Math.min(
+                  0.95,
+                  dim + 0.08
+                )})), url(${customWallpaper})`,
+                backgroundSize: "cover",
+                backgroundPosition: "center",
+              };
+            })()
           : theme.ambientStyle
       }
     >
@@ -483,7 +493,7 @@ export function MessageList({
                         className="mb-1.5 px-2.5 py-1 rounded-lg bg-black/30 border-l-2 border-emerald-400 cursor-pointer hover:bg-black/50 transition-colors"
                       >
                         <p className="text-[11px] font-semibold text-emerald-400">
-                          {msg.replyTo.role === "user" ? "You" : personaName}
+                          {msg.replyTo.role === "user" ? userDisplayName || "You" : personaName}
                         </p>
                         <p className="text-xs text-zinc-400 truncate">{msg.replyTo.content}</p>
                       </div>
@@ -527,13 +537,19 @@ export function MessageList({
                       </div>
                     ) : (
                       <>
-                        {msg.attachmentPreview && (
+                        {(msg.attachmentType === "audio" || msg.attachmentPreview?.startsWith("data:audio/")) && msg.attachmentPreview ? (
+                          <audio
+                            controls
+                            src={msg.attachmentPreview}
+                            className="mb-1.5 h-9 max-w-[230px] rounded-lg"
+                          />
+                        ) : msg.attachmentPreview ? (
                           <img
                             src={msg.attachmentPreview}
                             alt={msg.attachmentName || "Attachment"}
                             className="mb-2 max-h-56 w-auto rounded-2xl object-cover border border-white/15"
                           />
-                        )}
+                        ) : null}
                         {!msg.attachmentPreview && msg.attachmentName && (
                           <div className="mb-2 px-2.5 py-1.5 rounded-xl bg-black/25 border border-white/15 inline-flex items-center gap-1.5 text-xs text-white/90">
                             {msg.attachmentType === "video" ? (
@@ -593,7 +609,7 @@ export function MessageList({
                       className="mb-2 px-3 py-1.5 rounded-xl bg-[#242424] border-l-2 border-emerald-400 cursor-pointer hover:bg-[#2c2c2c] transition-colors inline-block max-w-full"
                     >
                       <p className="text-[11px] font-semibold text-emerald-400">
-                        {msg.replyTo.role === "user" ? "You" : personaName}
+                        {msg.replyTo.role === "user" ? userDisplayName || "You" : personaName}
                       </p>
                       <p className="text-xs text-zinc-400 truncate">{msg.replyTo.content}</p>
                     </div>

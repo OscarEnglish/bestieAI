@@ -173,9 +173,25 @@ export async function processUserTurn({
       role: "user",
       content: raw.content,
       replyToId: raw.replyToId || null,
-      attachmentType: i === 0 && attachment ? (attachment.mimeType.startsWith("image/") ? "image" : attachment.mimeType.startsWith("video/") ? "video" : "document") : null,
+      attachmentType:
+        i === 0 && attachment
+          ? attachment.mimeType.startsWith("image/")
+            ? "image"
+            : attachment.mimeType.startsWith("video/")
+            ? "video"
+            : attachment.mimeType.startsWith("audio/")
+            ? "audio"
+            : "document"
+          : null,
       attachmentName: i === 0 && attachment ? attachment.name : null,
-      attachmentPreview: i === 0 && attachment && attachment.mimeType.startsWith("image/") && attachment.dataBase64 ? `data:${attachment.mimeType};base64,${attachment.dataBase64}` : null,
+      attachmentPreview:
+        i === 0 &&
+        attachment &&
+        attachment.dataBase64 &&
+        (attachment.mimeType.startsWith("image/") ||
+          (attachment.mimeType.startsWith("audio/") && attachment.dataBase64.length < 1_500_000))
+          ? `data:${attachment.mimeType};base64,${attachment.dataBase64}`
+          : null,
       timestamp: new Date(now.getTime() + i * 50),
     });
     savedUserMessages.push(createdUserMsg as SavedMessageItem);
@@ -198,10 +214,13 @@ export async function processUserTurn({
     })),
   };
 
-  // 5. Evaluate Sentiment & Boundaries
+  // 5. Evaluate Sentiment & Boundaries (use instant heuristic when sending an attachment in NEUTRAL mood to avoid 2x Gemini calls)
   const combinedText = rawInputList.map((m) => m.content).join("\n");
   const tSentStart = performance.now();
-  const evaluation = await evaluateSentimentWithGemini(combinedText, sentimentContext);
+  const evaluation =
+    attachment && relationship.current_mood === Mood.NEUTRAL
+      ? heuristicSentimentEvaluation(combinedText, sentimentContext)
+      : await evaluateSentimentWithGemini(combinedText, sentimentContext);
   const aiSentimentMs = Math.round(performance.now() - tSentStart);
 
   // 6. Compute State Transitions (Mood, Tier, Cooldown)

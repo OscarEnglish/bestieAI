@@ -309,6 +309,43 @@ export interface ChatAttachment {
 }
 
 /**
+ * Normalizes chat history into strictly alternating Gemini user/model turns
+ * so Gemini never rejects consecutive same-role messages with 400 INVALID_ARGUMENT.
+ */
+function normalizeGeminiHistory(
+  history: ChatHistoryMessage[]
+): Array<{ role: "user" | "model"; parts: Array<{ text: string }> }> {
+  const merged: Array<{ role: "user" | "model"; text: string }> = [];
+
+  for (const h of history) {
+    const clean = (h.content || "").trim();
+    if (!clean) continue;
+    const role: "user" | "model" = h.role === "assistant" ? "model" : "user";
+    const last = merged[merged.length - 1];
+    if (last && last.role === role) {
+      last.text += "\n" + clean;
+    } else {
+      merged.push({ role, text: clean });
+    }
+  }
+
+  // Gemini requires conversation history to start with a user turn
+  if (merged.length > 0 && merged[0].role === "model") {
+    merged.unshift({ role: "user", text: "(continuing our chat)" });
+  }
+
+  // Because the live user turn is appended immediately after history, ensure history ends with "model"
+  if (merged.length > 0 && merged[merged.length - 1].role === "user") {
+    merged.push({ role: "model", text: "..." });
+  }
+
+  return merged.map((m) => ({
+    role: m.role,
+    parts: [{ text: m.text }],
+  }));
+}
+
+/**
  * Primary single-message persona response generator.
  */
 export async function generatePersonaResponse(params: {
@@ -340,18 +377,26 @@ export async function generatePersonaResponse(params: {
           : "they haven't genuinely apologized yet"
       }). Reply in 1 short, natural human text (under 15 words) saying you still need a minute to cool off—do NOT use robotic templates or say "crossed my boundary on respect".`
     : baseSystemPrompt;
-  const chatHistoryFormatted = history.slice(-8).map((h) => ({
-    role: h.role === "assistant" ? "model" : "user",
-    parts: [{ text: h.content }],
-  }));
-  const useSearch = needsLiveWebSearch(message);
+  const chatHistoryFormatted = normalizeGeminiHistory(history.slice(-10));
+  const useSearch = !attachment && needsLiveWebSearch(message);
 
   const userParts: any[] = [];
   if (attachment?.textContent) {
-    userParts.push({ text: `[Attached Document: ${attachment.name}]\n${attachment.textContent.slice(0, 12000)}\n\nUser message: ${message}` });
+    userParts.push({
+      text: `[Attached Document: ${attachment.name}]\n${attachment.textContent.slice(0, 12000)}\n\nUser message: ${message}`,
+    });
+  } else if (attachment?.mimeType?.startsWith("audio/")) {
+    userParts.push({
+      text: `[The user sent a voice note. Listen to what they say and reply naturally like a bestie texting back—do not output a formal transcript.]\n${message || ""}`,
+    });
+  } else if (attachment?.mimeType?.startsWith("image/")) {
+    userParts.push({
+      text: `${message || "Look at this picture"}\n[Respond directly to what you actually see in the attached image.]`,
+    });
   } else {
     userParts.push({ text: message });
   }
+
   if (attachment?.dataBase64 && attachment.mimeType) {
     userParts.push({
       inlineData: {
@@ -363,6 +408,13 @@ export async function generatePersonaResponse(params: {
 
   for (const model of CANDIDATE_MODELS) {
     try {
+      const configObj: Record<string, any> = {
+        systemInstruction: systemPrompt,
+        temperature: useSearch ? 0.7 : 1.0,
+        ...(useSearch ? { tools: [{ googleSearch: {} }] } : {}),
+        ...(!useSearch && !attachment ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
+      };
+
       const response = await ai.models.generateContent({
         model,
         contents: [
@@ -372,11 +424,7 @@ export async function generatePersonaResponse(params: {
             parts: userParts,
           },
         ],
-        config: {
-          systemInstruction: systemPrompt,
-          temperature: useSearch ? 0.7 : 1.0,
-          ...(useSearch ? { tools: [{ googleSearch: {} }] } : {}),
-        },
+        config: configObj,
       });
 
       if (response.text?.trim()) {
@@ -384,31 +432,27 @@ export async function generatePersonaResponse(params: {
         return useSearch ? raw : raw.replace(/\s*—\s*/g, ", ");
       }
     } catch (e: any) {
-      if (useSearch) {
-        // Retry same model without tools if search grounding isn't supported on this model
-        try {
-          const fallbackRes = await ai.models.generateContent({
-            model,
-            contents: [
-              ...chatHistoryFormatted,
-              {
-                role: "user",
-                parts: [{ text: message }],
-              },
-            ],
-            config: {
-              systemInstruction: systemPrompt,
-              temperature: 0.85,
+      // Retry without tools / thinkingConfig while ALWAYS preserving userParts (including attachments!)
+      try {
+        const fallbackRes = await ai.models.generateContent({
+          model,
+          contents: [
+            ...chatHistoryFormatted,
+            {
+              role: "user",
+              parts: userParts,
             },
-          });
-          if (fallbackRes.text?.trim()) {
-            return fallbackRes.text.trim();
-          }
-        } catch {
-          console.warn(`Persona generation attempt with ${model} failed, trying next candidate...`);
+          ],
+          config: {
+            systemInstruction: systemPrompt,
+            temperature: 0.9,
+          },
+        });
+        if (fallbackRes.text?.trim()) {
+          return fallbackRes.text.trim().replace(/\s*—\s*/g, ", ");
         }
-      } else {
-        console.warn(`Persona generation attempt with ${model} failed, trying next candidate...`);
+      } catch (retryErr: any) {
+        console.warn(`Persona generation attempt with ${model} failed:`, retryErr?.message || e?.message);
       }
     }
   }
@@ -451,25 +495,25 @@ export async function* generatePersonaResponseStream(params: {
       }). Reply in 1 short, natural human text (under 15 words) saying you still need a minute to cool off.`
     : baseSystemPrompt;
 
-  const chatHistoryFormatted = history.slice(-8).map((h) => ({
-    role: h.role === "assistant" ? "model" : "user",
-    parts: [{ text: h.content }],
-  }));
+  const chatHistoryFormatted = normalizeGeminiHistory(history.slice(-10));
   const useSearch = needsLiveWebSearch(message);
 
   for (const model of CANDIDATE_MODELS) {
     try {
+      const configObj: Record<string, any> = {
+        systemInstruction: systemPrompt,
+        temperature: useSearch ? 0.7 : 1.0,
+        ...(useSearch ? { tools: [{ googleSearch: {} }] } : {}),
+        ...(!useSearch ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
+      };
+
       const stream = await ai.models.generateContentStream({
         model,
         contents: [
           ...chatHistoryFormatted,
           { role: "user", parts: [{ text: message }] },
         ],
-        config: {
-          systemInstruction: systemPrompt,
-          temperature: useSearch ? 0.7 : 1.0,
-          ...(useSearch ? { tools: [{ googleSearch: {} }] } : {}),
-        },
+        config: configObj,
       });
 
       let emitted = false;
@@ -482,31 +526,27 @@ export async function* generatePersonaResponseStream(params: {
       }
       if (emitted) return;
     } catch {
-      if (useSearch) {
-        try {
-          const fallbackStream = await ai.models.generateContentStream({
-            model,
-            contents: [
-              ...chatHistoryFormatted,
-              { role: "user", parts: [{ text: message }] },
-            ],
-            config: {
-              systemInstruction: systemPrompt,
-              temperature: 0.9,
-            },
-          });
-          let emittedFallback = false;
-          for await (const chunk of fallbackStream) {
-            if (chunk.text) {
-              emittedFallback = true;
-              yield chunk.text;
-            }
+      try {
+        const fallbackStream = await ai.models.generateContentStream({
+          model,
+          contents: [
+            ...chatHistoryFormatted,
+            { role: "user", parts: [{ text: message }] },
+          ],
+          config: {
+            systemInstruction: systemPrompt,
+            temperature: 0.9,
+          },
+        });
+        let emittedFallback = false;
+        for await (const chunk of fallbackStream) {
+          if (chunk.text) {
+            emittedFallback = true;
+            yield chunk.text;
           }
-          if (emittedFallback) return;
-        } catch {
-          console.warn(`Streaming attempt with ${model} failed, trying next candidate...`);
         }
-      } else {
+        if (emittedFallback) return;
+      } catch {
         console.warn(`Streaming attempt with ${model} failed, trying next candidate...`);
       }
     }
@@ -600,10 +640,7 @@ Naturally include emojis where fitting (do not output [STICKER:...] tags).
 `;
 
   const systemPrompt = buildPersonaSystemPrompt(context, evaluation);
-  const chatHistoryFormatted = history.slice(-6).map((h) => ({
-    role: h.role === "assistant" ? "model" : "user",
-    parts: [{ text: h.content }],
-  }));
+  const chatHistoryFormatted = normalizeGeminiHistory(history.slice(-8));
 
   for (const modelName of CANDIDATE_MODELS) {
     try {
@@ -619,6 +656,7 @@ Naturally include emojis where fitting (do not output [STICKER:...] tags).
         config: {
           systemInstruction: systemPrompt,
           temperature: 0.9,
+          thinkingConfig: { thinkingBudget: 0 },
           responseMimeType: "application/json",
           responseSchema: {
             type: Type.ARRAY,
@@ -846,6 +884,62 @@ GUARDRAILS:
       }
     } catch {
       // Try next candidate
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Generates an organic bestie reaction when a user uploads or changes their profile picture.
+ * Compares the new picture with the previous one if provided.
+ */
+export async function generateAvatarReactionComment(params: {
+  newAvatarDataUrl: string;
+  previousAvatarDataUrl?: string | null;
+  personaName: string;
+  temperament: string;
+  userNick: string;
+}): Promise<string | null> {
+  const ai = getGenAIClient();
+  if (!ai) return null;
+
+  const parseDataUrl = (url: string) => {
+    const match = url.match(/^data:([^;]+);base64,(.+)$/);
+    if (!match) return null;
+    return { mimeType: match[1], data: match[2] };
+  };
+
+  const newImg = parseDataUrl(params.newAvatarDataUrl);
+  if (!newImg) return null;
+  const prevImg = params.previousAvatarDataUrl ? parseDataUrl(params.previousAvatarDataUrl) : null;
+
+  const parts: any[] = [];
+  if (prevImg) {
+    parts.push({
+      text: `You are ${params.personaName} (${params.temperament}), texting your friend ${params.userNick}. They just updated their profile picture. Image 1 is their PREVIOUS profile pic, and Image 2 is their NEW profile pic. Look closely at both images and drop a real, playful, honest 1-2 line reaction saying what stands out and whether the new one or the last one looks better and why.`,
+    });
+    parts.push({ inlineData: prevImg });
+    parts.push({ inlineData: newImg });
+  } else {
+    parts.push({
+      text: `You are ${params.personaName} (${params.temperament}), texting your friend ${params.userNick}. They just set their profile picture. Look closely at the image and drop a real, playful, honest 1-2 line comment about what you actually see in the photo (vibe, outfit, lighting, expression)—never sound robotic.`,
+    });
+    parts.push({ inlineData: newImg });
+  }
+
+  for (const model of CANDIDATE_MODELS) {
+    try {
+      const response = await ai.models.generateContent({
+        model,
+        contents: [{ role: "user", parts }],
+        config: { temperature: 0.95 },
+      });
+      if (response.text?.trim()) {
+        return response.text.trim().replace(/\s*—\s*/g, ", ");
+      }
+    } catch {
+      // try next model
     }
   }
 

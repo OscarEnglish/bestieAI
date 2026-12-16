@@ -54,6 +54,8 @@ export interface ChatHeaderProps {
   hasCustomWallpaper?: boolean;
   onUploadWallpaper?: (dataUrl: string) => void;
   onClearWallpaper?: () => void;
+  wallpaperDim?: number;
+  onChangeWallpaperDim?: (dim: number) => void;
   memoriesCount: number;
 }
 
@@ -83,6 +85,8 @@ export function ChatHeader({
   hasCustomWallpaper = false,
   onUploadWallpaper,
   onClearWallpaper,
+  wallpaperDim = 62,
+  onChangeWallpaperDim,
   memoriesCount,
 }: ChatHeaderProps) {
   const router = useRouter();
@@ -378,6 +382,23 @@ export function ChatHeader({
                         Reset
                       </button>
                     )}
+                  </div>
+                )}
+                {hasCustomWallpaper && onChangeWallpaperDim && (
+                  <div className="mt-2.5 space-y-1">
+                    <div className="flex items-center justify-between text-[10px] text-[#8696a0]">
+                      <span>Bright</span>
+                      <span>Wallpaper Darkness</span>
+                      <span>Dark</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={88}
+                      value={wallpaperDim}
+                      onChange={(e) => onChangeWallpaperDim(Number(e.target.value))}
+                      className="w-full h-1.5 bg-[#111b21] rounded-lg appearance-none cursor-pointer accent-emerald-400"
+                    />
                   </div>
                 )}
               </div>

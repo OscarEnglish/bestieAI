@@ -1,7 +1,7 @@
 "use client";
 
-import React, { useState, useMemo, useRef } from "react";
-import { Send, Smile, Sparkles, X, HeartHandshake, Search, Paperclip, FileText, Film } from "lucide-react";
+import React, { useState, useMemo, useRef, useEffect } from "react";
+import { Send, Smile, Sparkles, X, HeartHandshake, Search, Paperclip, FileText, Film, Mic, Trash2 } from "lucide-react";
 import { MessageItem, STICKERS } from "./MessageList";
 import { CHAT_THEMES, ChatThemeId, emojiToTwemojiUrl } from "./themes";
 
@@ -161,7 +161,120 @@ export function ChatInput({
   const [emojiSearch, setEmojiSearch] = useState("");
   const [attachment, setAttachment] = useState<PendingAttachment | null>(null);
   const [attachError, setAttachError] = useState<string | null>(null);
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordSeconds, setRecordSeconds] = useState(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const recordTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (recordTimerRef.current) clearInterval(recordTimerRef.current);
+      if (streamRef.current) streamRef.current.getTracks().forEach((t) => t.stop());
+    };
+  }, []);
+
+  const formatDuration = (secs: number) => {
+    const m = Math.floor(secs / 60);
+    const s = secs % 60;
+    return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  };
+
+  const stopStreamTracks = () => {
+    if (recordTimerRef.current) {
+      clearInterval(recordTimerRef.current);
+      recordTimerRef.current = null;
+    }
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+  };
+
+  const startRecording = async () => {
+    setAttachError(null);
+    if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+      setAttachError("Voice recording isn't supported in this browser.");
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      streamRef.current = stream;
+      const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+        ? "audio/webm;codecs=opus"
+        : MediaRecorder.isTypeSupported("audio/mp4")
+        ? "audio/mp4"
+        : "";
+      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      audioChunksRef.current = [];
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) audioChunksRef.current.push(ev.data);
+      };
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+      setRecordSeconds(0);
+      setIsRecording(true);
+      recordTimerRef.current = setInterval(() => {
+        setRecordSeconds((s) => s + 1);
+      }, 1000);
+    } catch {
+      setAttachError("Microphone permission denied or unavailable.");
+      stopStreamTracks();
+    }
+  };
+
+  const cancelRecording = () => {
+    const rec = mediaRecorderRef.current;
+    if (rec && rec.state !== "inactive") {
+      rec.onstop = null;
+      rec.stop();
+    }
+    audioChunksRef.current = [];
+    stopStreamTracks();
+    setIsRecording(false);
+    setRecordSeconds(0);
+  };
+
+  const finishAndSendRecording = () => {
+    const rec = mediaRecorderRef.current;
+    if (!rec || rec.state === "inactive") {
+      cancelRecording();
+      return;
+    }
+    const durationLabel = formatDuration(recordSeconds);
+    rec.onstop = async () => {
+      const actualMime = rec.mimeType || "audio/webm";
+      const blob = new Blob(audioChunksRef.current, { type: actualMime });
+      audioChunksRef.current = [];
+      stopStreamTracks();
+      setIsRecording(false);
+      setRecordSeconds(0);
+
+      if (blob.size === 0) return;
+      if (blob.size > 3.5 * 1024 * 1024) {
+        setAttachError("Voice note must be under 3.5 MB.");
+        return;
+      }
+
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ""));
+        reader.onerror = reject;
+        reader.readAsDataURL(blob);
+      });
+      const base64 = dataUrl.split(",")[1] || "";
+      if (!base64) return;
+      onSendMessage(undefined, {
+        name: `Voice note (${durationLabel})`,
+        mimeType: actualMime.split(";")[0] || "audio/webm",
+        dataBase64: base64,
+        previewUrl: dataUrl,
+      });
+    };
+    rec.stop();
+  };
 
   const handleFilePicked = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -399,6 +512,10 @@ export function ChatInput({
         <form
           onSubmit={(e) => {
             e.preventDefault();
+            if (isRecording) {
+              finishAndSendRecording();
+              return;
+            }
             if (!input.trim() && !attachment) return;
             const currentAttach = attachment;
             setAttachment(null);
@@ -406,6 +523,35 @@ export function ChatInput({
           }}
           className="p-3 sm:px-4 sm:py-3.5"
         >
+          {isRecording ? (
+            <div className="flex items-center justify-between gap-2 rounded-3xl px-4 py-2.5 border border-red-500/40 bg-red-950/25">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="w-2.5 h-2.5 rounded-full bg-red-500 animate-pulse shrink-0" />
+                <span className="text-xs font-mono font-semibold text-red-200">
+                  {formatDuration(recordSeconds)}
+                </span>
+                <span className="text-xs text-zinc-300 truncate">Recording voice note...</span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={cancelRecording}
+                  className="p-2 rounded-full text-red-300 hover:text-red-200 hover:bg-red-500/20 transition-colors"
+                  title="Discard voice note"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={finishAndSendRecording}
+                  className="p-2 rounded-full bg-emerald-500 hover:bg-emerald-400 text-white transition-all active:scale-90"
+                  title="Send voice note"
+                >
+                  <Send className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          ) : (
           <div
             className={`flex items-end gap-2 rounded-3xl px-3 py-2 border transition-colors ${
               isLocked
@@ -463,6 +609,16 @@ export function ChatInput({
               <Paperclip className="w-4 h-4" />
             </button>
 
+            {/* Voice Note Button */}
+            <button
+              type="button"
+              onClick={startRecording}
+              className="p-2 rounded-full text-zinc-400 hover:text-emerald-400 hover:bg-white/5 transition-colors shrink-0"
+              title="Record Voice Note"
+            >
+              <Mic className="w-4 h-4" />
+            </button>
+
             {/* Send Button */}
             <button
               type="submit"
@@ -481,6 +637,7 @@ export function ChatInput({
               )}
             </button>
           </div>
+          )}
         </form>
       </div>
     </footer>

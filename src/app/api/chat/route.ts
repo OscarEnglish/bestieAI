@@ -90,12 +90,14 @@ export async function POST(req: NextRequest) {
 
             const totalStreamMs = Math.round(performance.now() - prepared.tStart);
             const cleanReply = fullText.replace(/^\[REACT:[^\]]+\]\s*/i, "").trim();
+            const savedUserMsg = await prepared.userMsgSavePromise.catch(() => null);
 
             controller.enqueue(
               encoder.encode(
                 `data: ${JSON.stringify({
                   type: "done",
                   reply: cleanReply,
+                  savedUserMessageId: savedUserMsg?.id || null,
                   has_gemini_key: hasGeminiApiKey(),
                   is_locked: prepared.stateResult.isLocked,
                   relationship: {
@@ -183,12 +185,14 @@ export async function GET(req: NextRequest) {
     const personaQuery = searchParams.get("personaId") || searchParams.get("persona") || undefined;
 
     const user = await getOrCreateDefaultUser(authUser.id, authUser.email);
-    const allPersonas = await getAllPersonas();
-    const persona = await getPersonaByIdOrName(personaQuery);
+    const [allPersonas, persona, userMemories] = await Promise.all([
+      getAllPersonas(),
+      getPersonaByIdOrName(personaQuery),
+      getUserMemories(user.id, 20),
+    ]);
     // Pre-warm persona cache on initial page load so message #1 has zero cold cache penalty
     warmPersonaCache(persona.id).catch(() => {});
     const relationship = await getRelationshipWithDetails(user.id, persona.id);
-    const userMemories = await getUserMemories(user.id, 20);
 
     const isLocked = Boolean(
       relationship &&
@@ -225,7 +229,7 @@ export async function GET(req: NextRequest) {
         name: user.name,
         username: user.username,
         avatarUrl: user.avatarUrl || null,
-        previousAvatarUrl: user.previousAvatarUrl || null,
+        hasPreviousAvatar: Boolean(user.previousAvatarUrl),
         onboardedPersonaChoice: user.onboardedPersonaChoice,
       },
       persona: { id: persona.id, name: persona.name, temperament: persona.temperament },

@@ -429,19 +429,17 @@ export async function getFastTurnContext(
         username: true,
         name: true,
         styleSummary: true,
-        avatarUrl: true,
-        previousAvatarUrl: true,
         memories: {
           orderBy: { updatedAt: "desc" },
-          take: 20,
+          take: 15,
         },
         relationshipStates: {
           include: {
             boundaries: true,
             messages: {
               orderBy: { timestamp: "desc" },
-              take: 24,
-              select: { role: true, content: true, timestamp: true },
+              take: 16,
+              select: { id: true, role: true, content: true, timestamp: true },
             },
           },
         },

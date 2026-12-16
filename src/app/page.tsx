@@ -17,6 +17,39 @@ interface MemoryItem {
   confidence: number;
 }
 
+function resizeAvatarDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const maxDim = 512;
+        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.round(img.width * scale);
+        canvas.height = Math.round(img.height * scale);
+        const ctx = canvas.getContext("2d");
+        ctx?.drawImage(img, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL("image/jpeg", 0.78));
+      } finally {
+        URL.revokeObjectURL(objectUrl);
+      }
+    };
+    img.onerror = (err) => {
+      URL.revokeObjectURL(objectUrl);
+      reject(err);
+    };
+    img.src = objectUrl;
+  });
+}
+
+function scrollModalInputIntoView(e: React.FocusEvent<HTMLInputElement>) {
+  const el = e.currentTarget;
+  setTimeout(() => {
+    el.scrollIntoView({ block: "center", behavior: "smooth" });
+  }, 180);
+}
+
 export default function BestieChatPage() {
   const [messages, setMessages] = useState<MessageItem[]>([]);
   const [storedHistory, setStoredHistory] = useState<MessageItem[]>([]);
@@ -53,16 +86,19 @@ export default function BestieChatPage() {
   const [hasMoreMessages, setHasMoreMessages] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [customWallpaper, setCustomWallpaper] = useState<string | null>(null);
+  const [wallpaperDim, setWallpaperDim] = useState<number>(62);
   const [aiAvatar, setAiAvatar] = useState<AiAvatarId>("teddy");
   const [personaNickname, setPersonaNickname] = useState<string>("");
   const [userNickname, setUserNickname] = useState<string>("");
   const [userAvatarUrl, setUserAvatarUrl] = useState<string | null>(null);
-  const [previousAvatarUrl, setPreviousAvatarUrl] = useState<string | null>(null);
+  const [hasPreviousAvatar, setHasPreviousAvatar] = useState<boolean>(false);
   const [showProfileModal, setShowProfileModal] = useState(false);
   const [showOnboardingModal, setShowOnboardingModal] = useState(false);
   const [onboardingPersonaId, setOnboardingPersonaId] = useState<string>("AI-1");
   const [onboardingAiName, setOnboardingAiName] = useState<string>("");
   const [onboardingUserName, setOnboardingUserName] = useState<string>("");
+  const [onboardingAvatarUrl, setOnboardingAvatarUrl] = useState<string | null>(null);
+  const [onboardingAiAvatar, setOnboardingAiAvatar] = useState<AiAvatarId>("teddy");
   const [savingProfile, setSavingProfile] = useState(false);
   const pendingAttachmentRef = useRef<PendingAttachment | null>(null);
 
@@ -71,7 +107,15 @@ export default function BestieChatPage() {
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
 
   // Multi-message outgoing queue for rapid-fire typing
-  const outgoingQueueRef = useRef<string[]>([]);
+  const outgoingQueueRef = useRef<
+    Array<{
+      tempId: string;
+      content: string;
+      replyToId: string | null;
+      replyTo: MessageItem["replyTo"] | null;
+    }>
+  >([]);
+  const batchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isProcessingQueueRef = useRef<boolean>(false);
   const lastActivityTimeRef = useRef<number>(Date.now());
   const hasUnsentInputRef = useRef<boolean>(false);
@@ -137,9 +181,12 @@ export default function BestieChatPage() {
 
       if (data.user) {
         if (data.user.avatarUrl !== undefined) setUserAvatarUrl(data.user.avatarUrl);
-        if (data.user.previousAvatarUrl !== undefined) setPreviousAvatarUrl(data.user.previousAvatarUrl);
+        if (typeof data.user.hasPreviousAvatar === "boolean") {
+          setHasPreviousAvatar(data.user.hasPreviousAvatar);
+        }
         if (data.user.onboardedPersonaChoice === false) {
           setOnboardingUserName(data.user.username || data.user.name || "");
+          setOnboardingAvatarUrl(data.user.avatarUrl || null);
           setShowOnboardingModal(true);
         }
       }
@@ -200,11 +247,20 @@ export default function BestieChatPage() {
       if (savedWallpaper) {
         setCustomWallpaper(savedWallpaper);
       }
+      const savedDim = localStorage.getItem("bestie_wallpaper_dim");
+      if (savedDim !== null) {
+        const parsedDim = Number(savedDim);
+        if (!Number.isNaN(parsedDim)) setWallpaperDim(Math.max(0, Math.min(88, parsedDim)));
+      }
     } catch {}
 
     // Track iOS/Android visualViewport so the chat shrinks cleanly above the keyboard with zero gap
     const vv = typeof window !== "undefined" ? window.visualViewport : null;
-    if (!vv) return;
+    if (!vv) {
+      return () => {
+        if (batchTimerRef.current) clearTimeout(batchTimerRef.current);
+      };
+    }
     const syncViewport = () => {
       setViewportHeight(vv.height);
       if (window.scrollY !== 0) window.scrollTo(0, 0);
@@ -213,6 +269,7 @@ export default function BestieChatPage() {
     vv.addEventListener("resize", syncViewport);
     vv.addEventListener("scroll", syncViewport);
     return () => {
+      if (batchTimerRef.current) clearTimeout(batchTimerRef.current);
       vv.removeEventListener("resize", syncViewport);
       vv.removeEventListener("scroll", syncViewport);
     };
@@ -459,7 +516,17 @@ export default function BestieChatPage() {
 
     const batch = [...outgoingQueueRef.current];
     outgoingQueueRef.current = [];
-    const currentReplyToId = replyingTo?.id || null;
+    const singleItem = batch.length === 1 ? batch[0] : null;
+    const currentReplyToId = singleItem
+      ? singleItem.replyToId
+      : batch.find((b) => b.replyToId)?.replyToId || null;
+    const streamReplyTo = singleItem
+      ? singleItem.replyTo || {
+          id: singleItem.tempId,
+          content: singleItem.content,
+          role: "user" as const,
+        }
+      : null;
     const currentAttachment = pendingAttachmentRef.current;
     pendingAttachmentRef.current = null;
 
@@ -469,8 +536,8 @@ export default function BestieChatPage() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          messages: batch.length > 1 ? batch : undefined,
-          message: batch.length === 1 ? batch[0] : undefined,
+          messages: batch.length > 1 ? batch.map((b) => b.content) : undefined,
+          message: singleItem ? singleItem.content : undefined,
           replyToId: currentReplyToId,
           personaId: persona?.id,
           stream: isSingleStream,
@@ -516,7 +583,14 @@ export default function BestieChatPage() {
                 setIsTyping(false);
                 setMessages((prev) => [
                   ...prev,
-                  { id: streamMsgId, role: "assistant", content: display, timestamp: new Date() },
+                  {
+                    id: streamMsgId,
+                    role: "assistant",
+                    content: display,
+                    timestamp: new Date(),
+                    replyToId: streamReplyTo?.id || null,
+                    replyTo: streamReplyTo,
+                  },
                 ]);
               } else {
                 setMessages((prev) =>
@@ -526,6 +600,24 @@ export default function BestieChatPage() {
               scrollToBottom();
             } else if (payload.type === "done") {
               if (typeof payload.has_gemini_key === "boolean") setHasGeminiKey(payload.has_gemini_key);
+              if (payload.savedUserMessageId && singleItem) {
+                const savedId = String(payload.savedUserMessageId);
+                setMessages((prev) =>
+                  prev.map((m) => {
+                    if (m.id === singleItem.tempId) {
+                      return { ...m, id: savedId };
+                    }
+                    if (m.id === streamMsgId && m.replyToId === singleItem.tempId) {
+                      return {
+                        ...m,
+                        replyToId: savedId,
+                        replyTo: m.replyTo ? { ...m.replyTo, id: savedId } : m.replyTo,
+                      };
+                    }
+                    return m;
+                  })
+                );
+              }
               if (payload.relationship) {
                 setMood(payload.relationship.current_mood || "NEUTRAL");
                 setTier(payload.relationship.tier || "Acquaintance");
@@ -544,25 +636,43 @@ export default function BestieChatPage() {
       const data = await res.json();
       if (typeof data.has_gemini_key === "boolean") setHasGeminiKey(data.has_gemini_key);
 
-      // Replace optimistic user-* IDs with real persisted DB IDs so swipe-replies never fail FK
+      // Replace optimistic temp-* IDs with real persisted DB IDs so swipe-replies never fail FK
       if (Array.isArray(data.userMessages) && data.userMessages.length > 0) {
+        const tempToSaved = new Map<string, any>();
+        batch.forEach((b, i) => {
+          if (data.userMessages[i]?.id) {
+            tempToSaved.set(b.tempId, data.userMessages[i]);
+          }
+        });
+
         setMessages((prev) => {
-          const updated = [...prev];
-          let savedIdx = 0;
-          for (let idx = updated.length - 1; idx >= 0 && savedIdx < data.userMessages.length; idx--) {
-            if (updated[idx].role === "user" && String(updated[idx].id || "").startsWith("user-")) {
-              const match = data.userMessages[data.userMessages.length - 1 - savedIdx];
-              if (match?.id) {
+          let fallbackIdx = 0;
+          return prev.map((m) => {
+            const matched = m.id ? tempToSaved.get(m.id) : undefined;
+            if (matched) {
+              const aiReact =
+                data.aiReaction && data.aiReaction.messageId === matched.id
+                  ? data.aiReaction.emoji
+                  : m.aiReaction;
+              return { ...m, id: matched.id, aiReaction: aiReact };
+            }
+            if (
+              tempToSaved.size === 0 &&
+              m.role === "user" &&
+              (String(m.id || "").startsWith("user-") || String(m.id || "").startsWith("temp-")) &&
+              fallbackIdx < data.userMessages.length
+            ) {
+              const saved = data.userMessages[fallbackIdx++];
+              if (saved?.id) {
                 const aiReact =
-                  data.aiReaction && data.aiReaction.messageId === match.id
+                  data.aiReaction && data.aiReaction.messageId === saved.id
                     ? data.aiReaction.emoji
-                    : updated[idx].aiReaction;
-                updated[idx] = { ...updated[idx], id: match.id, aiReaction: aiReact };
-                savedIdx++;
+                    : m.aiReaction;
+                return { ...m, id: saved.id, aiReaction: aiReact };
               }
             }
-          }
-          return updated;
+            return m;
+          });
         });
       }
 
@@ -610,10 +720,36 @@ export default function BestieChatPage() {
         setTriggeredReason(null);
       }
 
+      const fallbackReplyTarget = singleItem
+        ? singleItem.replyTo || {
+            id: data.userMessages?.[0]?.id || singleItem.tempId,
+            content: singleItem.content,
+            role: "user" as const,
+          }
+        : null;
+
       const incomingReplies: MessageItem[] =
         Array.isArray(data.replies) && data.replies.length > 0
-          ? data.replies
-          : [{ role: "assistant", content: data.reply, timestamp: new Date() }];
+          ? data.replies.map((r: MessageItem) => {
+              if (!r.replyTo && fallbackReplyTarget) {
+                return {
+                  ...r,
+                  replyToId: r.replyToId || fallbackReplyTarget.id,
+                  replyTo: fallbackReplyTarget,
+                };
+              }
+              return r;
+            })
+          : [
+              {
+                role: "assistant",
+                content: data.reply,
+                timestamp: new Date(),
+                ...(fallbackReplyTarget
+                  ? { replyToId: fallbackReplyTarget.id, replyTo: fallbackReplyTarget }
+                  : {}),
+              },
+            ];
 
       for (let i = 0; i < incomingReplies.length; i++) {
         const replyItem = incomingReplies[i];
@@ -642,9 +778,24 @@ export default function BestieChatPage() {
       setLoading(false);
       setIsTyping(false);
 
-      if (outgoingQueueRef.current.length > 0) {
+      if (outgoingQueueRef.current.length > 0 && !batchTimerRef.current) {
         processNextInQueue();
       }
+    }
+  };
+
+  const scheduleQueueFlush = (immediate: boolean) => {
+    if (batchTimerRef.current) {
+      clearTimeout(batchTimerRef.current);
+      batchTimerRef.current = null;
+    }
+    if (immediate) {
+      processNextInQueue();
+    } else {
+      batchTimerRef.current = setTimeout(() => {
+        batchTimerRef.current = null;
+        processNextInQueue();
+      }, 450);
     }
   };
 
@@ -653,8 +804,13 @@ export default function BestieChatPage() {
     const rawText = input.trim() || (attachment ? `Sent ${attachment.name}` : "");
     if (!rawText) return;
 
+    const tempId = `temp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const replySnapshot = replyingTo
+      ? { id: replyingTo.id || "", content: replyingTo.content, role: replyingTo.role }
+      : null;
+
     const optimisticMessage: MessageItem = {
-      id: `temp-${Date.now()}`,
+      id: tempId,
       role: "user",
       content: rawText,
       attachmentType: attachment
@@ -662,15 +818,15 @@ export default function BestieChatPage() {
           ? "image"
           : attachment.mimeType.startsWith("video/")
           ? "video"
+          : attachment.mimeType.startsWith("audio/")
+          ? "audio"
           : "document"
         : null,
       attachmentName: attachment?.name || null,
       attachmentPreview: attachment?.previewUrl || null,
       timestamp: new Date(),
       replyToId: replyingTo?.id || null,
-      replyTo: replyingTo
-        ? { id: replyingTo.id || "", content: replyingTo.content, role: replyingTo.role }
-        : null,
+      replyTo: replySnapshot,
     };
 
     if (attachment) {
@@ -683,21 +839,29 @@ export default function BestieChatPage() {
     lastActivityTimeRef.current = Date.now();
     proactiveSentThisIdleRef.current = false;
 
-    outgoingQueueRef.current.push(rawText);
-    processNextInQueue();
+    outgoingQueueRef.current.push({
+      tempId,
+      content: rawText,
+      replyToId: replyingTo?.id || null,
+      replyTo: replySnapshot,
+    });
+    scheduleQueueFlush(Boolean(attachment));
   };
 
   const handleSendSticker = (stickerKey: string) => {
     const stickerText = `[STICKER:${stickerKey}]`;
+    const tempId = `temp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const replySnapshot = replyingTo
+      ? { id: replyingTo.id || "", content: replyingTo.content, role: replyingTo.role }
+      : null;
+
     const optimisticMessage: MessageItem = {
-      id: `temp-${Date.now()}`,
+      id: tempId,
       role: "user",
       content: stickerText,
       timestamp: new Date(),
       replyToId: replyingTo?.id || null,
-      replyTo: replyingTo
-        ? { id: replyingTo.id || "", content: replyingTo.content, role: replyingTo.role }
-        : null,
+      replyTo: replySnapshot,
     };
 
     setMessages((prev) => [...prev, optimisticMessage]);
@@ -705,8 +869,13 @@ export default function BestieChatPage() {
     lastActivityTimeRef.current = Date.now();
     proactiveSentThisIdleRef.current = false;
 
-    outgoingQueueRef.current.push(stickerText);
-    processNextInQueue();
+    outgoingQueueRef.current.push({
+      tempId,
+      content: stickerText,
+      replyToId: replyingTo?.id || null,
+      replyTo: replySnapshot,
+    });
+    scheduleQueueFlush(false);
   };
 
   const handleLoadOlderMessages = async () => {
@@ -870,6 +1039,11 @@ export default function BestieChatPage() {
           personaNickname={personaNickname}
           onOpenProfileModal={() => setShowProfileModal(true)}
           hasCustomWallpaper={Boolean(customWallpaper)}
+          wallpaperDim={wallpaperDim}
+          onChangeWallpaperDim={(dim) => {
+            setWallpaperDim(dim);
+            try { localStorage.setItem("bestie_wallpaper_dim", String(dim)); } catch {}
+          }}
           onUploadWallpaper={(dataUrl) => {
             setCustomWallpaper(dataUrl);
             try { localStorage.setItem("bestie_custom_wallpaper", dataUrl); } catch {}
@@ -905,6 +1079,8 @@ export default function BestieChatPage() {
           themeId={themeId}
           aiAvatar={aiAvatar}
           customWallpaper={customWallpaper}
+          wallpaperDim={wallpaperDim}
+          userDisplayName={userNickname || "You"}
           messagesEndRef={messagesEndRef}
         />
 
@@ -1090,8 +1266,11 @@ export default function BestieChatPage() {
 
       {/* My Profile & AI Avatar Modal */}
       {showProfileModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
-          <div className="w-full max-w-md bg-[#111b21] border border-[#2a3942] rounded-2xl p-5 shadow-2xl space-y-4 max-h-[88vh] overflow-y-auto">
+        <div
+          style={{ height: viewportHeight ? `${viewportHeight}px` : "100dvh" }}
+          className="fixed top-0 left-0 right-0 z-50 flex items-start sm:items-center justify-center bg-black/75 backdrop-blur-sm p-3 sm:p-4 overflow-y-auto"
+        >
+          <div className="w-full max-w-md my-auto bg-[#111b21] border border-[#2a3942] rounded-2xl p-5 shadow-2xl space-y-4 max-h-full overflow-y-auto">
             <div className="flex items-center justify-between pb-3 border-b border-[#222e35]">
               <h3 className="text-base font-bold text-[#e9edef]">Profile &amp; Bestie Customization</h3>
               <button
@@ -1113,8 +1292,8 @@ export default function BestieChatPage() {
                     <span>👤</span>
                   )}
                 </div>
-                <div className="flex flex-wrap gap-2">
-                  <label className="cursor-pointer px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white">
+                <div className="space-y-1">
+                  <label className="inline-block cursor-pointer px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white">
                     Upload Photo
                     <input
                       type="file"
@@ -1124,70 +1303,46 @@ export default function BestieChatPage() {
                         const file = e.target.files?.[0];
                         e.target.value = "";
                         if (!file) return;
-                        const dataUrl = await new Promise<string>((resolve) => {
-                          const img = new Image();
-                          img.onload = () => {
-                            const maxDim = 512;
-                            const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
-                            const canvas = document.createElement("canvas");
-                            canvas.width = Math.round(img.width * scale);
-                            canvas.height = Math.round(img.height * scale);
-                            const ctx = canvas.getContext("2d");
-                            ctx?.drawImage(img, 0, 0, canvas.width, canvas.height);
-                            resolve(canvas.toDataURL("image/jpeg", 0.78));
-                          };
-                          img.src = URL.createObjectURL(file);
-                        });
-                        const res = await fetch("/api/profile", {
-                          method: "POST",
-                          headers: { "Content-Type": "application/json" },
-                          body: JSON.stringify({ action: "update_avatar", avatarUrl: dataUrl }),
-                        });
-                        const json = await res.json();
-                        if (res.ok) {
-                          setPreviousAvatarUrl(json.previousAvatarUrl || null);
-                          setUserAvatarUrl(json.avatarUrl || dataUrl);
-                          setToast("Profile picture updated!");
+                        try {
+                          const dataUrl = await resizeAvatarDataUrl(file);
+                          const res = await fetch("/api/profile", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({
+                              action: "update_avatar",
+                              avatarUrl: dataUrl,
+                              personaId: persona?.id,
+                            }),
+                          });
+                          const json = await res.json();
+                          if (res.ok) {
+                            setHasPreviousAvatar(Boolean(json.hasPreviousAvatar));
+                            setUserAvatarUrl(json.avatarUrl || dataUrl);
+                            if (json.aiCommentMessage) {
+                              setMessages((prev) =>
+                                prev.some((m) => m.id === json.aiCommentMessage.id)
+                                  ? prev
+                                  : [...prev, json.aiCommentMessage]
+                              );
+                              scrollToBottom();
+                              setToast("Profile updated — Bestie reacted in chat!");
+                            } else {
+                              setToast("Profile picture updated!");
+                            }
+                          } else {
+                            setToast(json?.error || "Could not update profile picture");
+                          }
+                        } catch {
+                          setToast("Failed to process image");
                         }
                       }}
                     />
                   </label>
-                  {userAvatarUrl && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const base64 = userAvatarUrl.split(",")[1];
-                        if (!base64) return;
-                        setShowProfileModal(false);
-                        const promptText = previousAvatarUrl
-                          ? "I just updated my profile picture—how does this new one look? Be honest!"
-                          : "Rate my profile picture! How do I look?";
-                        pendingAttachmentRef.current = {
-                          name: "profile-pic.jpg",
-                          mimeType: "image/jpeg",
-                          dataBase64: base64,
-                          previewUrl: userAvatarUrl,
-                        };
-                        setMessages((prev) => [
-                          ...prev,
-                          {
-                            id: `temp-${Date.now()}`,
-                            role: "user",
-                            content: promptText,
-                            attachmentType: "image",
-                            attachmentName: "profile-pic.jpg",
-                            attachmentPreview: userAvatarUrl,
-                            timestamp: new Date(),
-                          },
-                        ]);
-                        outgoingQueueRef.current.push(promptText);
-                        processNextInQueue();
-                      }}
-                      className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-medium text-emerald-300"
-                    >
-                      Let AI Rate My Pic 👀
-                    </button>
-                  )}
+                  <p className="text-[11px] text-zinc-400">
+                    {hasPreviousAvatar
+                      ? "Upload a new pic — Bestie will check it out and compare automatically."
+                      : "Upload a pic — Bestie will react to it in chat automatically."}
+                  </p>
                 </div>
               </div>
             </div>
@@ -1219,15 +1374,16 @@ export default function BestieChatPage() {
             </div>
 
             {/* Custom AI Name & User Nickname */}
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1">
                 <label className="text-[11px] text-zinc-400">Name Your AI</label>
                 <input
                   type="text"
                   value={personaNickname}
                   onChange={(e) => setPersonaNickname(e.target.value)}
+                  onFocus={scrollModalInputIntoView}
                   placeholder={persona?.name || "e.g. Zee"}
-                  className="w-full px-3 py-2 rounded-xl bg-[#202c33] border border-[#2a3942] text-xs text-white outline-none focus:border-emerald-500"
+                  className="w-full px-3 py-2 rounded-xl bg-[#202c33] border border-[#2a3942] text-base sm:text-sm text-white placeholder:text-zinc-500 outline-none focus:border-emerald-500"
                 />
               </div>
               <div className="space-y-1">
@@ -1236,8 +1392,9 @@ export default function BestieChatPage() {
                   type="text"
                   value={userNickname}
                   onChange={(e) => setUserNickname(e.target.value)}
+                  onFocus={scrollModalInputIntoView}
                   placeholder="e.g. English"
-                  className="w-full px-3 py-2 rounded-xl bg-[#202c33] border border-[#2a3942] text-xs text-white outline-none focus:border-emerald-500"
+                  className="w-full px-3 py-2 rounded-xl bg-[#202c33] border border-[#2a3942] text-base sm:text-sm text-white placeholder:text-zinc-500 outline-none focus:border-emerald-500"
                 />
               </div>
             </div>
@@ -1286,11 +1443,14 @@ export default function BestieChatPage() {
 
       {/* Choose Your Bestie Onboarding Modal (Applies to new & existing users without clearing memory!) */}
       {showOnboardingModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4">
-          <div className="w-full max-w-lg bg-[#111b21] border border-emerald-500/30 rounded-3xl p-6 shadow-2xl space-y-5 max-h-[90vh] overflow-y-auto">
-            <div className="text-center space-y-1.5">
-              <div className="text-3xl">✨</div>
-              <h2 className="text-lg font-bold text-white">Choose Your Bestie &amp; Set Names</h2>
+        <div
+          style={{ height: viewportHeight ? `${viewportHeight}px` : "100dvh" }}
+          className="fixed top-0 left-0 right-0 z-50 flex items-start sm:items-center justify-center bg-black/80 backdrop-blur-md p-3 sm:p-4 overflow-y-auto"
+        >
+          <div className="w-full max-w-lg my-auto bg-[#111b21] border border-emerald-500/30 rounded-3xl p-5 sm:p-6 shadow-2xl space-y-4 max-h-full overflow-y-auto">
+            <div className="text-center space-y-1">
+              <div className="text-2xl">✨</div>
+              <h2 className="text-lg font-bold text-white">Choose Your Bestie &amp; Set Up Profile</h2>
               <p className="text-xs text-zinc-400">
                 Pick who you want to start vibing with—your existing memories &amp; chat history stay 100% intact.
               </p>
@@ -1300,7 +1460,7 @@ export default function BestieChatPage() {
               <button
                 type="button"
                 onClick={() => setOnboardingPersonaId("AI-1")}
-                className={`p-4 rounded-2xl border text-left space-y-1.5 transition-all ${
+                className={`p-3.5 rounded-2xl border text-left space-y-1 transition-all ${
                   onboardingPersonaId === "AI-1"
                     ? "bg-emerald-500/15 border-emerald-400 ring-1 ring-emerald-400"
                     : "bg-black/30 border-white/10 hover:border-white/25"
@@ -1320,7 +1480,7 @@ export default function BestieChatPage() {
               <button
                 type="button"
                 onClick={() => setOnboardingPersonaId("AI-2")}
-                className={`p-4 rounded-2xl border text-left space-y-1.5 transition-all ${
+                className={`p-3.5 rounded-2xl border text-left space-y-1 transition-all ${
                   onboardingPersonaId === "AI-2"
                     ? "bg-purple-500/15 border-purple-400 ring-1 ring-purple-400"
                     : "bg-black/30 border-white/10 hover:border-white/25"
@@ -1338,6 +1498,66 @@ export default function BestieChatPage() {
               </button>
             </div>
 
+            {/* Profile Picture Upload right at onboarding */}
+            <div className="flex items-center gap-3 p-3 rounded-2xl bg-black/25 border border-white/10">
+              <div className="w-12 h-12 rounded-full bg-[#202c33] border border-white/15 overflow-hidden flex items-center justify-center text-lg shrink-0">
+                {onboardingAvatarUrl ? (
+                  <img src={onboardingAvatarUrl} alt="Your avatar" className="w-full h-full object-cover" />
+                ) : (
+                  <span>👤</span>
+                )}
+              </div>
+              <div className="flex-1 min-w-0">
+                <p className="text-xs font-semibold text-zinc-200">Your Profile Picture (optional)</p>
+                <p className="text-[11px] text-zinc-400">Bestie will check it out as soon as you start</p>
+              </div>
+              <label className="cursor-pointer px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white shrink-0">
+                {onboardingAvatarUrl ? "Change" : "Upload"}
+                <input
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = "";
+                    if (!file) return;
+                    try {
+                      const dataUrl = await resizeAvatarDataUrl(file);
+                      setOnboardingAvatarUrl(dataUrl);
+                    } catch {
+                      setToast("Failed to load photo");
+                    }
+                  }}
+                />
+              </label>
+            </div>
+
+            {/* Choose AI Avatar right at onboarding */}
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-zinc-300 block">Pick AI Avatar</label>
+              <div className="grid grid-cols-4 gap-2">
+                {(Object.keys(AI_AVATARS) as AiAvatarId[]).map((id) => {
+                  const av = AI_AVATARS[id];
+                  const active = onboardingAiAvatar === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setOnboardingAiAvatar(id)}
+                      className={`p-2 rounded-xl border flex flex-col items-center gap-0.5 transition-all ${
+                        active
+                          ? "bg-emerald-500/20 border-emerald-400 scale-105"
+                          : "bg-black/30 border-white/10 hover:border-white/25"
+                      }`}
+                    >
+                      <span className="text-lg">{av.emoji}</span>
+                      <span className="text-[10px] text-zinc-300">{av.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1">
                 <label className="text-xs font-medium text-zinc-300">
@@ -1347,8 +1567,9 @@ export default function BestieChatPage() {
                   type="text"
                   value={onboardingAiName}
                   onChange={(e) => setOnboardingAiName(e.target.value)}
+                  onFocus={scrollModalInputIntoView}
                   placeholder="e.g. Zee, Nova, Kola..."
-                  className="w-full px-3 py-2 rounded-xl bg-[#202c33] border border-[#2a3942] text-sm text-white outline-none focus:border-emerald-500"
+                  className="w-full px-3 py-2 rounded-xl bg-[#202c33] border border-[#2a3942] text-base sm:text-sm text-white placeholder:text-zinc-500 outline-none focus:border-emerald-500"
                 />
               </div>
               <div className="space-y-1">
@@ -1359,8 +1580,9 @@ export default function BestieChatPage() {
                   type="text"
                   value={onboardingUserName}
                   onChange={(e) => setOnboardingUserName(e.target.value)}
+                  onFocus={scrollModalInputIntoView}
                   placeholder="Your nickname"
-                  className="w-full px-3 py-2 rounded-xl bg-[#202c33] border border-[#2a3942] text-sm text-white outline-none focus:border-emerald-500"
+                  className="w-full px-3 py-2 rounded-xl bg-[#202c33] border border-[#2a3942] text-base sm:text-sm text-white placeholder:text-zinc-500 outline-none focus:border-emerald-500"
                 />
               </div>
             </div>
@@ -1379,6 +1601,8 @@ export default function BestieChatPage() {
                       personaId: onboardingPersonaId,
                       personaNickname: onboardingAiName,
                       userNickname: onboardingUserName,
+                      avatarUrl: onboardingAvatarUrl || undefined,
+                      aiAvatar: onboardingAiAvatar,
                     }),
                   });
                   const json = await res.json();
@@ -1386,7 +1610,19 @@ export default function BestieChatPage() {
                     setShowOnboardingModal(false);
                     setPersonaNickname(json.personaNickname || "");
                     setUserNickname(json.userNickname || "");
+                    if (json.avatarUrl) setUserAvatarUrl(json.avatarUrl);
+                    if (json.aiAvatar && AI_AVATARS[json.aiAvatar as AiAvatarId]) {
+                      setAiAvatar(json.aiAvatar as AiAvatarId);
+                    }
                     await loadChatData(json.personaId);
+                    if (json.aiCommentMessage) {
+                      setMessages((prev) =>
+                        prev.some((m) => m.id === json.aiCommentMessage.id)
+                          ? prev
+                          : [...prev, json.aiCommentMessage]
+                      );
+                      scrollToBottom();
+                    }
                   }
                 } finally {
                   setSavingProfile(false);
