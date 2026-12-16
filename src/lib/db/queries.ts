@@ -358,6 +358,135 @@ export async function getRelationshipWithDetails(userId: string, personaId: stri
   return relationship;
 }
 
+const personaCache = new Map<
+  string,
+  {
+    expiresAt: number;
+    persona: Awaited<ReturnType<typeof getPersonaByIdOrName>>;
+    worldContexts: Awaited<ReturnType<typeof getLatestWorldContexts>>;
+    collectiveUpgrades: Awaited<ReturnType<typeof getActiveCollectiveUpgrades>>;
+  }
+>();
+
+export async function warmPersonaCache(personaIdOrName?: string) {
+  const cacheKey = personaIdOrName || "AI-1";
+  const nowMs = Date.now();
+  const existing = personaCache.get(cacheKey);
+  if (existing && existing.expiresAt >= nowMs) return existing;
+
+  const persona = await getPersonaByIdOrName(personaIdOrName);
+  const [worldContexts, collectiveUpgrades] = await Promise.all([
+    prisma.worldContext.findMany({
+      where: { personaId: persona.id },
+      orderBy: { createdAt: "desc" },
+      take: 2,
+    }),
+    prisma.collectiveUpgrade.findMany({
+      where: {
+        active: true,
+        OR: [{ personaName: "ALL" }, { personaName: persona.name }],
+      },
+      orderBy: [{ version: "desc" }, { createdAt: "desc" }],
+      take: 4,
+    }),
+  ]);
+
+  const entry = {
+    expiresAt: nowMs + 60_000,
+    persona,
+    worldContexts,
+    collectiveUpgrades,
+  };
+  personaCache.set(cacheKey, entry);
+  personaCache.set(persona.id, entry);
+  personaCache.set(persona.name, entry);
+  return entry;
+}
+
+/**
+ * Fast 1-roundtrip context loader for chat turns.
+ * Caches shared persona/world/upgrades for 60s and fetches user + last 10 messages in 1 query.
+ */
+export async function getFastTurnContext(
+  userId: string,
+  personaIdOrName?: string,
+  email?: string | null,
+  username?: string | null
+) {
+  const cacheKey = personaIdOrName || "AI-1";
+  const nowMs = Date.now();
+  const cachedHit = personaCache.get(cacheKey);
+  const isCacheValid = Boolean(cachedHit && cachedHit.expiresAt >= nowMs);
+
+  // If cache is cold, run persona warm-up and user lookup in PARALLEL to avoid sequential cold-start penalty
+  const [cached, userWithDetails] = await Promise.all([
+    isCacheValid ? Promise.resolve(cachedHit!) : warmPersonaCache(personaIdOrName),
+    prisma.user.findUnique({
+      where: { id: userId },
+      select: {
+        id: true,
+        email: true,
+        username: true,
+        name: true,
+        styleSummary: true,
+        memories: {
+          orderBy: { updatedAt: "desc" },
+          take: 8,
+        },
+        relationshipStates: {
+          include: {
+            boundaries: true,
+            messages: {
+              orderBy: { timestamp: "desc" },
+              take: 10,
+              select: { role: true, content: true },
+            },
+          },
+        },
+      },
+    }),
+  ]);
+
+  if (!userWithDetails) {
+    const resolvedUser = await ensureUserInitialized(userId, email, username);
+    const resolvedRel = await getRelationshipWithDetails(resolvedUser.id, cached.persona.id);
+    if (resolvedRel.messages && resolvedRel.messages.length > 0) {
+      resolvedRel.messages = resolvedRel.messages.slice().reverse();
+    }
+    return {
+      user: resolvedUser,
+      persona: cached.persona,
+      relationship: resolvedRel,
+      userMemories: [],
+      worldContexts: cached.worldContexts,
+      collectiveUpgrades: cached.collectiveUpgrades,
+    };
+  }
+
+  const rel =
+    userWithDetails.relationshipStates.find((r) => r.personaId === cached.persona.id) ??
+    (await getRelationshipWithDetails(userWithDetails.id, cached.persona.id));
+
+  if (rel.messages && rel.messages.length > 0) {
+    rel.messages = rel.messages.slice().reverse();
+  }
+
+  return {
+    user: {
+      id: userWithDetails.id,
+      email: userWithDetails.email,
+      username: userWithDetails.username,
+      name: userWithDetails.name,
+      styleSummary: userWithDetails.styleSummary,
+    },
+    persona: cached.persona,
+    relationship: rel,
+    userMemories: userWithDetails.memories,
+    worldContexts: cached.worldContexts,
+    collectiveUpgrades: cached.collectiveUpgrades,
+  };
+}
+
 export async function updateRelationshipState(
   id: string,
   data: {

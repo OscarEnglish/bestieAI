@@ -421,20 +421,73 @@ export default function BestieChatPage() {
     const currentReplyToId = replyingTo?.id || null;
 
     try {
+      const isSingleStream = batch.length === 1;
       const res = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           messages: batch.length > 1 ? batch : undefined,
-          message: batch.length === 1 ? batch[0] : undefined,
+          message: isSingleStream ? batch[0] : undefined,
           replyToId: currentReplyToId,
           personaId: persona?.id,
+          stream: isSingleStream,
         }),
       });
 
       if (!res.ok) {
         const errorData = await res.json();
         throw new Error(errorData.error || "Failed to send message");
+      }
+
+      if (isSingleStream && res.headers.get("content-type")?.includes("text/event-stream") && res.body) {
+        const streamMsgId = `ai-stream-${Date.now()}`;
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        let addedBubble = false;
+        let accumulated = "";
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split("\n\n");
+          buffer = lines.pop() || "";
+
+          for (const line of lines) {
+            if (!line.startsWith("data: ")) continue;
+            const payload = JSON.parse(line.slice(6));
+            if (payload.type === "chunk" && payload.text) {
+              accumulated += payload.text;
+              const display = accumulated.replace(/^\[REACT:[^\]]+\]\s*/i, "");
+              if (!addedBubble) {
+                addedBubble = true;
+                setIsTyping(false);
+                setMessages((prev) => [
+                  ...prev,
+                  { id: streamMsgId, role: "assistant", content: display, timestamp: new Date() },
+                ]);
+              } else {
+                setMessages((prev) =>
+                  prev.map((m) => (m.id === streamMsgId ? { ...m, content: display } : m))
+                );
+              }
+              scrollToBottom();
+            } else if (payload.type === "done") {
+              if (typeof payload.has_gemini_key === "boolean") setHasGeminiKey(payload.has_gemini_key);
+              if (payload.relationship) {
+                setMood(payload.relationship.current_mood || "NEUTRAL");
+                setTier(payload.relationship.tier || "Acquaintance");
+                setCooldownUntil(payload.relationship.cooldown_until || null);
+                setOffenseTier(payload.relationship.offense_tier || 0);
+              }
+              if (typeof payload.is_locked === "boolean") setIsLocked(payload.is_locked);
+            } else if (payload.type === "error") {
+              throw new Error(payload.error || "Stream failed");
+            }
+          }
+        }
+        return;
       }
 
       const data = await res.json();

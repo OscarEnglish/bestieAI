@@ -3,6 +3,7 @@ import {
   getOrCreateDefaultUser,
   getPersonaByIdOrName,
   getRelationshipWithDetails,
+  getFastTurnContext,
   updateRelationshipState,
   getUserMemories,
   saveMessage,
@@ -13,6 +14,7 @@ import {
 } from "../db/queries";
 import {
   evaluateSentimentWithGemini,
+  heuristicSentimentEvaluation,
   MiddlewareEvaluation,
   SentimentPersonaContext,
 } from "./sentiment";
@@ -25,6 +27,7 @@ import {
 import { extractAndSyncMemories } from "./memory";
 import {
   generateMultiMessageResponses,
+  generatePersonaResponseStream,
   generateInitiatedMessage,
   evolvePersonaVoice,
   BrainPersonaContext,
@@ -73,6 +76,7 @@ export interface ProcessUserTurnResult {
   userMessages: SavedMessageItem[];
   aiReaction?: { messageId: string; emoji: string } | null;
   cooldown_reason?: string | null;
+  timings?: Record<string, number>;
   relationship: {
     id: string;
     userId: string;
@@ -138,17 +142,23 @@ export async function processUserTurn({
     throw new Error("At least one valid message is required.");
   }
 
-  // 2. Fetch or initialize User, Persona, and RelationshipState through Sector 1 queries
-  const user = await getOrCreateDefaultUser(userId);
-  const persona = await getPersonaByIdOrName(personaId);
-  const relationship = await getRelationshipWithDetails(user.id, persona.id);
-  const userMemories = await getUserMemories(user.id, 15);
-  const worldContexts = await getLatestWorldContexts(persona.id, 4);
-  const collectiveUpgrades = await loadCollectiveUpgradesForPrompt(persona.name, 6);
+  // 2. Fetch User, Persona, Relationship, Memories, Upgrades in 1 parallel batch
+  const tStart = performance.now();
+  const tDbReadStart = performance.now();
+  const {
+    user,
+    persona,
+    relationship,
+    userMemories,
+    worldContexts,
+    collectiveUpgrades,
+  } = await getFastTurnContext(userId || "default-fallback-user", personaId);
+  const dbReadsMs = Math.round(performance.now() - tDbReadStart);
 
   const now = new Date();
 
   // 3. Save each incoming user message individually
+  const tSaveUserStart = performance.now();
   const savedUserMessages: SavedMessageItem[] = [];
   for (let i = 0; i < rawInputList.length; i++) {
     const raw = rawInputList[i];
@@ -163,6 +173,7 @@ export async function processUserTurn({
     });
     savedUserMessages.push(createdUserMsg as SavedMessageItem);
   }
+  const dbSaveUserMsgMs = Math.round(performance.now() - tSaveUserStart);
 
   // 4. Build Sentiment & Brain Context
   const sentimentContext: SentimentPersonaContext = {
@@ -182,7 +193,9 @@ export async function processUserTurn({
 
   // 5. Evaluate Sentiment & Boundaries
   const combinedText = rawInputList.map((m) => m.content).join("\n");
+  const tSentStart = performance.now();
   const evaluation = await evaluateSentimentWithGemini(combinedText, sentimentContext);
+  const aiSentimentMs = Math.round(performance.now() - tSentStart);
 
   // 6. Compute State Transitions (Mood, Tier, Cooldown)
   const stateResult = computeStateTransition({
@@ -259,6 +272,7 @@ export async function processUserTurn({
     replyToId: m.replyToId,
   }));
 
+  const tReplyStart = performance.now();
   const assistantRepliesGenerated = await generateMultiMessageResponses({
     userMessages: userMessageItems,
     history: recentHistory,
@@ -267,8 +281,10 @@ export async function processUserTurn({
     isLockedOut: stateResult.isLocked,
     rejectionReason: stateResult.rejectionReason,
   });
+  const aiReplyMs = Math.round(performance.now() - tReplyStart);
 
   // 10. Persist Generated Assistant Replies (and parse optional [REACT:<emoji>] tag)
+  const tSaveAiStart = performance.now();
   let aiReactionResult: { messageId: string; emoji: string } | null = null;
   const savedAssistantReplies: SavedMessageItem[] = [];
   for (let i = 0; i < assistantRepliesGenerated.length; i++) {
@@ -353,6 +369,8 @@ export async function processUserTurn({
     });
 
   // 12. Update Relationship State in DB
+  const dbSaveAssistantMs = Math.round(performance.now() - tSaveAiStart);
+  const tStateStart = performance.now();
   const updatedRelationship = await updateRelationshipState(relationship.id, {
     friendship_score: stateResult.nextFriendshipScore,
     tier: stateResult.nextTier,
@@ -360,6 +378,19 @@ export async function processUserTurn({
     cooldown_until: stateResult.nextCooldownUntil,
     offense_tier: stateResult.nextOffenseTier,
   });
+  const dbUpdateStateMs = Math.round(performance.now() - tStateStart);
+  const totalServerMs = Math.round(performance.now() - tStart);
+
+  const timings = {
+    dbReadsMs,
+    dbSaveUserMsgMs,
+    aiSentimentMs,
+    aiReplyMs,
+    dbSaveAssistantMs,
+    dbUpdateStateMs,
+    totalServerMs,
+  };
+  console.log("[TIMING] processUserTurn:", JSON.stringify(timings));
 
   return {
     reply: savedAssistantReplies.map((r) => r.content).join("\n\n"),
@@ -367,6 +398,7 @@ export async function processUserTurn({
     userMessages: savedUserMessages,
     aiReaction: aiReactionResult,
     cooldown_reason: evaluation.cooldown_reason || null,
+    timings,
     relationship: {
       id: updatedRelationship.id,
       userId: updatedRelationship.userId,
@@ -381,6 +413,263 @@ export async function processUserTurn({
     is_locked: stateResult.isLocked,
     calibration: calibrationResult.notice,
   };
+}
+
+// Hot in-memory turn buffer so rapid consecutive messages always see the previous turn immediately
+const recentTurnsCache = new Map<
+  string,
+  Array<{ role: "user" | "assistant"; content: string; ts: number }>
+>();
+
+function recordHotTurn(key: string, role: "user" | "assistant", content: string) {
+  const now = Date.now();
+  const list = (recentTurnsCache.get(key) || []).filter((item) => now - item.ts < 90_000);
+  list.push({ role, content, ts: now });
+  recentTurnsCache.set(key, list.slice(-8));
+}
+
+function mergeHotHistory(
+  key: string,
+  dbHistory: Array<{ role: "user" | "assistant" | "system"; content: string }>
+) {
+  const now = Date.now();
+  const hot = (recentTurnsCache.get(key) || []).filter((item) => now - item.ts < 90_000);
+  if (hot.length === 0) return dbHistory;
+
+  const merged = [...dbHistory];
+  const recentSet = new Set(dbHistory.slice(-6).map((m) => `${m.role}:${m.content}`));
+  for (const item of hot) {
+    const sig = `${item.role}:${item.content}`;
+    if (!recentSet.has(sig)) {
+      merged.push({ role: item.role, content: item.content });
+      recentSet.add(sig);
+    }
+  }
+  return merged.slice(-10);
+}
+
+/**
+ * Fast Streaming Turn:
+ * 1) 1 parallel DB read (getFastTurnContext) + hot turn cache merge
+ * 2) 0ms heuristic sentiment + state check (no blocking second AI call)
+ * 3) Starts saving user message IN PARALLEL with streaming AI reply (0ms delay, zero loss)
+ * 4) Saves assistant reply + runs scoring/memories after tokens finish
+ */
+export async function prepareStreamingTurn(params: {
+  userId: string;
+  email?: string | null;
+  username?: string | null;
+  personaId?: string;
+  message: string;
+  replyToId?: string | null;
+}) {
+  const tStart = performance.now();
+  const tDbReadStart = performance.now();
+  const {
+    user,
+    persona,
+    relationship,
+    userMemories,
+    worldContexts,
+    collectiveUpgrades,
+  } = await getFastTurnContext(
+    params.userId,
+    params.personaId,
+    params.email,
+    params.username
+  );
+  const dbReadsMs = Math.round(performance.now() - tDbReadStart);
+
+  const now = new Date();
+  const hotKey = `${user.id}:${persona.id}`;
+
+  // Merge any ultra-recent turns from memory so rapid back-to-back texts never miss context
+  const dbHistory = (relationship.messages || []).map((m) => ({
+    role: m.role as "user" | "assistant" | "system",
+    content: m.content,
+  }));
+  const recentHistory = mergeHotHistory(hotKey, dbHistory);
+
+  // Immediately record user message in hot buffer AND fire DB save in parallel with Gemini!
+  recordHotTurn(hotKey, "user", params.message);
+  const userMsgSavePromise = saveMessage({
+    relationshipStateId: relationship.id,
+    userId: user.id,
+    personaId: persona.id,
+    role: "user",
+    content: params.message,
+    replyToId: params.replyToId || null,
+    timestamp: now,
+  }).catch((err) => {
+    console.error("[StreamingTurn] Failed to save user message:", err);
+    return null;
+  });
+
+  const sentimentContext: SentimentPersonaContext = {
+    name: persona.name,
+    temperament: persona.temperament,
+    base_triggers: persona.base_triggers,
+    current_mood: relationship.current_mood,
+    tier: relationship.tier,
+    friendship_score: relationship.friendship_score,
+    offense_tier: relationship.offense_tier,
+    boundaries: relationship.boundaries.map((b) => ({
+      topic: b.topic,
+      flag_color: b.flag_color,
+      notes: b.notes,
+    })),
+  };
+
+  // Instant 0ms evaluation for fast streaming start
+  const evaluation = heuristicSentimentEvaluation(params.message, sentimentContext);
+  const stateResult = computeStateTransition({
+    currentMood: relationship.current_mood,
+    currentFriendshipScore: relationship.friendship_score,
+    currentTier: relationship.tier,
+    currentCooldownUntil: relationship.cooldown_until,
+    currentOffenseTier: relationship.offense_tier,
+    evaluation,
+    now,
+  });
+
+  const brainContext: BrainPersonaContext = {
+    id: persona.id,
+    name: persona.name,
+    temperament: persona.temperament,
+    base_triggers: persona.base_triggers,
+    current_mood: stateResult.nextMood,
+    tier: stateResult.nextTier,
+    friendship_score: stateResult.nextFriendshipScore,
+    offense_tier: stateResult.nextOffenseTier,
+    cooldown_until: stateResult.nextCooldownUntil,
+    boundaries: relationship.boundaries.map((b) => ({
+      id: b.id,
+      topic: b.topic,
+      flag_color: b.flag_color,
+      interaction_count: b.interaction_count,
+      harmless_streak: b.harmless_streak,
+      notes: b.notes,
+    })),
+    memories: userMemories.map((m) => ({
+      category: m.category,
+      fact: m.fact,
+      updatedAt: m.updatedAt,
+    })),
+    worldContexts: worldContexts.map((w) => ({
+      topic: w.topic,
+      summary: w.summary,
+      personaTake: w.personaTake,
+    })),
+    evolved_persona: relationship.evolved_persona,
+    user_style_summary: user.styleSummary,
+    collectiveUpgrades,
+  };
+
+  const tokenStream = generatePersonaResponseStream({
+    message: params.message,
+    history: recentHistory,
+    context: brainContext,
+    evaluation,
+    isLockedOut: stateResult.isLocked,
+    rejectionReason: stateResult.rejectionReason,
+  });
+
+  return {
+    tStart,
+    dbReadsMs,
+    hotKey,
+    user,
+    persona,
+    relationship,
+    sentimentContext,
+    evaluation,
+    stateResult,
+    now,
+    userMsgSavePromise,
+    tokenStream,
+  };
+}
+
+export async function persistStreamingTurnAfterReply(params: {
+  prepared: Awaited<ReturnType<typeof prepareStreamingTurn>>;
+  userMessageText: string;
+  replyToId?: string | null;
+  fullReplyText: string;
+}) {
+  const { prepared, userMessageText, fullReplyText } = params;
+  const { user, persona, relationship, sentimentContext, now, hotKey, userMsgSavePromise } = prepared;
+
+  let cleanReply = fullReplyText.trim();
+  let aiReactionEmoji: string | null = null;
+  const reactMatch = cleanReply.match(/^\[REACT:([^\]]+)\]\s*/i);
+  if (reactMatch && reactMatch[1]) {
+    aiReactionEmoji = reactMatch[1].trim();
+    cleanReply = cleanReply.replace(reactMatch[0], "").trim();
+  }
+
+  if (cleanReply) {
+    recordHotTurn(hotKey, "assistant", cleanReply);
+  }
+
+  // Wait for the already-in-flight user message save (typically already done during streaming!)
+  const savedUserMsg = await userMsgSavePromise;
+
+  if (aiReactionEmoji && savedUserMsg?.id) {
+    await setAiReactionOnMessage(savedUserMsg.id, aiReactionEmoji).catch(() => {});
+  }
+
+  if (cleanReply) {
+    await saveMessage({
+      relationshipStateId: relationship.id,
+      userId: user.id,
+      personaId: persona.id,
+      role: "assistant",
+      content: cleanReply,
+      sentiment_score: prepared.evaluation.sentiment_score,
+      replyToId: savedUserMsg?.id || null,
+      timestamp: new Date(now.getTime() + 500),
+    });
+  }
+
+  const finalEval = await evaluateSentimentWithGemini(userMessageText, sentimentContext).catch(
+    () => prepared.evaluation
+  );
+  const finalState = computeStateTransition({
+    currentMood: relationship.current_mood,
+    currentFriendshipScore: relationship.friendship_score,
+    currentTier: relationship.tier,
+    currentCooldownUntil: relationship.cooldown_until,
+    currentOffenseTier: relationship.offense_tier,
+    evaluation: finalEval,
+    now,
+  });
+
+  const calibrationResult = calibrateBoundaryFlag(
+    relationship.boundaries,
+    finalEval,
+    finalState.nextTier
+  );
+  if (calibrationResult.updatedBoundary) {
+    await updateDynamicBoundary(calibrationResult.updatedBoundary.id, {
+      flag_color: calibrationResult.updatedBoundary.flag_color,
+      interaction_count: calibrationResult.updatedBoundary.interaction_count,
+      harmless_streak: calibrationResult.updatedBoundary.harmless_streak,
+    }).catch(() => {});
+  }
+
+  await updateRelationshipState(relationship.id, {
+    friendship_score: finalState.nextFriendshipScore,
+    tier: finalState.nextTier,
+    current_mood: finalState.nextMood,
+    cooldown_until: finalState.nextCooldownUntil,
+    offense_tier: finalState.nextOffenseTier,
+  }).catch(() => {});
+
+  await extractAndSyncMemories({
+    userId: user.id,
+    userMessage: userMessageText,
+    assistantReply: cleanReply,
+  }).catch(() => {});
 }
 
 /**

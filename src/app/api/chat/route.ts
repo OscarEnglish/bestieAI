@@ -1,11 +1,17 @@
-import { NextRequest, NextResponse } from "next/server";
-import { processUserTurn, processProactiveCheck } from "@/lib/brain";
+import { NextRequest, NextResponse, after } from "next/server";
+import {
+  processUserTurn,
+  processProactiveCheck,
+  prepareStreamingTurn,
+  persistStreamingTurnAfterReply,
+} from "@/lib/brain";
 import {
   getOrCreateDefaultUser,
   getAllPersonas,
   getPersonaByIdOrName,
   getRelationshipWithDetails,
   getUserMemories,
+  warmPersonaCache,
 } from "@/lib/db/queries";
 import { getAuthenticatedAppUser } from "@/lib/supabase/server";
 import { hasGeminiApiKey } from "@/lib/gemini";
@@ -17,13 +23,13 @@ import { Mood } from "@prisma/client";
  */
 export async function POST(req: NextRequest) {
   try {
-    const authUser = await getAuthenticatedAppUser();
+    const authUser = await getAuthenticatedAppUser({ skipInit: true });
     if (!authUser) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
     const body = await req.json();
-    const { action, message, messages, replyToId, personaId } = body;
+    const { action, message, messages, replyToId, personaId, stream } = body;
     const userId = authUser.id;
 
     // Handle intelligent conversation initiation during 30s inactivity
@@ -46,6 +52,98 @@ export async function POST(req: NextRequest) {
         { error: "A valid 'message' or 'messages' array is required." },
         { status: 400 }
       );
+    }
+
+    // Fast streaming path for single messages
+    if (stream === true && hasSingle && !hasMulti) {
+      const trimmedMsg = message.trim();
+      const metaUsername =
+        (typeof authUser.user_metadata?.username === "string" && authUser.user_metadata.username) ||
+        (typeof authUser.user_metadata?.nickname === "string" && authUser.user_metadata.nickname) ||
+        null;
+      const prepared = await prepareStreamingTurn({
+        userId,
+        email: authUser.email,
+        username: metaUsername,
+        personaId,
+        message: trimmedMsg,
+        replyToId: replyToId || null,
+      });
+
+      const encoder = new TextEncoder();
+      let fullText = "";
+
+      const readable = new ReadableStream({
+        async start(controller) {
+          let firstTokenMs = 0;
+          try {
+            for await (const chunk of prepared.tokenStream) {
+              if (!firstTokenMs) {
+                firstTokenMs = Math.round(performance.now() - prepared.tStart);
+              }
+              fullText += chunk;
+              controller.enqueue(
+                encoder.encode(`data: ${JSON.stringify({ type: "chunk", text: chunk })}\n\n`)
+              );
+            }
+
+            const totalStreamMs = Math.round(performance.now() - prepared.tStart);
+            const cleanReply = fullText.replace(/^\[REACT:[^\]]+\]\s*/i, "").trim();
+
+            controller.enqueue(
+              encoder.encode(
+                `data: ${JSON.stringify({
+                  type: "done",
+                  reply: cleanReply,
+                  has_gemini_key: hasGeminiApiKey(),
+                  is_locked: prepared.stateResult.isLocked,
+                  relationship: {
+                    id: prepared.relationship.id,
+                    userId: prepared.user.id,
+                    personaId: prepared.persona.id,
+                    friendship_score: prepared.stateResult.nextFriendshipScore,
+                    tier: prepared.stateResult.nextTier,
+                    current_mood: prepared.stateResult.nextMood,
+                    cooldown_until: prepared.stateResult.nextCooldownUntil,
+                    offense_tier: prepared.stateResult.nextOffenseTier,
+                  },
+                  timings: {
+                    dbReadsMs: prepared.dbReadsMs,
+                    firstTokenMs,
+                    totalStreamMs,
+                  },
+                })}\n\n`
+              )
+            );
+            controller.close();
+
+            // Persist messages, scoring, and memories AFTER reply is sent
+            after(async () => {
+              await persistStreamingTurnAfterReply({
+                prepared,
+                userMessageText: trimmedMsg,
+                replyToId: replyToId || null,
+                fullReplyText: fullText,
+              });
+            });
+          } catch (err: any) {
+            controller.enqueue(
+              encoder.encode(
+                `data: ${JSON.stringify({ type: "error", error: err?.message || "Stream error" })}\n\n`
+              )
+            );
+            controller.close();
+          }
+        },
+      });
+
+      return new Response(readable, {
+        headers: {
+          "Content-Type": "text/event-stream",
+          "Cache-Control": "no-cache, no-transform",
+          Connection: "keep-alive",
+        },
+      });
     }
 
     const result = await processUserTurn({
@@ -85,6 +183,8 @@ export async function GET(req: NextRequest) {
     const user = await getOrCreateDefaultUser(authUser.id, authUser.email);
     const allPersonas = await getAllPersonas();
     const persona = await getPersonaByIdOrName(personaQuery);
+    // Pre-warm persona cache on initial page load so message #1 has zero cold cache penalty
+    warmPersonaCache(persona.id).catch(() => {});
     const relationship = await getRelationshipWithDetails(user.id, persona.id);
     const userMemories = await getUserMemories(user.id, 20);
 

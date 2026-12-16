@@ -33,7 +33,7 @@ export async function createClient() {
  * their Prisma User, RelationshipState (Stranger, score 10), and DynamicBoundary
  * records are initialized for AI-1 and AI-2.
  */
-export async function getAuthenticatedAppUser() {
+export async function getAuthenticatedAppUser(options?: { skipInit?: boolean }) {
   const supabase = await createClient();
   const {
     data: { user },
@@ -43,11 +43,13 @@ export async function getAuthenticatedAppUser() {
     return null;
   }
 
-  const metaUsername =
-    (typeof user.user_metadata?.username === "string" && user.user_metadata.username) ||
-    (typeof user.user_metadata?.nickname === "string" && user.user_metadata.nickname) ||
-    null;
+  if (!options?.skipInit) {
+    const metaUsername =
+      (typeof user.user_metadata?.username === "string" && user.user_metadata.username) ||
+      (typeof user.user_metadata?.nickname === "string" && user.user_metadata.nickname) ||
+      null;
 
-  await ensureUserInitialized(user.id, user.email, metaUsername);
+    await ensureUserInitialized(user.id, user.email, metaUsername);
+  }
   return user;
 }

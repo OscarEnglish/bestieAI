@@ -292,8 +292,8 @@ ${
 
 function needsLiveWebSearch(text: string): boolean {
   const clean = text.trim();
-  if (clean.length > 90) return true;
-  return /\b(who is|what is|when did|where is|latest|news|price|weather|score|update|explain|define|how to|code|error|bug|assignment|essay|202\d)\b/i.test(
+  if (clean.length > 140) return true;
+  return /\b(who is|what is the latest|latest news|current price|weather in|match score|explain how|define |assignment|essay|202[5-9])\b/i.test(
     clean
   );
 }
@@ -329,7 +329,7 @@ export async function generatePersonaResponse(params: {
           : "they haven't genuinely apologized yet"
       }). Reply in 1 short, natural human text (under 15 words) saying you still need a minute to cool off—do NOT use robotic templates or say "crossed my boundary on respect".`
     : baseSystemPrompt;
-  const chatHistoryFormatted = history.slice(-12).map((h) => ({
+  const chatHistoryFormatted = history.slice(-8).map((h) => ({
     role: h.role === "assistant" ? "model" : "user",
     parts: [{ text: h.content }],
   }));
@@ -388,6 +388,105 @@ export async function generatePersonaResponse(params: {
   }
 
   return generateOfflinePersonaReply(message, context, evaluation, history);
+}
+
+/**
+ * Streaming single-message persona response generator.
+ * Streams tokens immediately from the fastest available Gemini model.
+ */
+export async function* generatePersonaResponseStream(params: {
+  message: string;
+  history: ChatHistoryMessage[];
+  context: BrainPersonaContext;
+  evaluation: MiddlewareEvaluation;
+  isLockedOut: boolean;
+  rejectionReason?: "LOCKED_OUT_NORMAL_CHAT" | "INSINCERE_APOLOGY";
+}): AsyncGenerator<string, void, unknown> {
+  const { message, history, context, evaluation, isLockedOut, rejectionReason } = params;
+
+  const ai = getGenAIClient();
+  if (!ai) {
+    if (isLockedOut) {
+      yield rejectionReason === "INSINCERE_APOLOGY"
+        ? "nah that didn't sound real at all, give me a minute"
+        : "still cooling off from earlier tbh, just give me a min";
+      return;
+    }
+    yield generateOfflinePersonaReply(message, context, evaluation, history);
+    return;
+  }
+
+  const baseSystemPrompt = buildPersonaSystemPrompt(context, evaluation);
+  const systemPrompt = isLockedOut
+    ? `${baseSystemPrompt}\n\n### LOCKOUT STATE (COOLING DOWN):\nYou are currently hurt/annoyed and taking a short breather (${
+        rejectionReason === "INSINCERE_APOLOGY"
+          ? "their apology felt fake/insincere"
+          : "they haven't genuinely apologized yet"
+      }). Reply in 1 short, natural human text (under 15 words) saying you still need a minute to cool off.`
+    : baseSystemPrompt;
+
+  const chatHistoryFormatted = history.slice(-8).map((h) => ({
+    role: h.role === "assistant" ? "model" : "user",
+    parts: [{ text: h.content }],
+  }));
+  const useSearch = needsLiveWebSearch(message);
+
+  for (const model of CANDIDATE_MODELS) {
+    try {
+      const stream = await ai.models.generateContentStream({
+        model,
+        contents: [
+          ...chatHistoryFormatted,
+          { role: "user", parts: [{ text: message }] },
+        ],
+        config: {
+          systemInstruction: systemPrompt,
+          temperature: useSearch ? 0.7 : 1.0,
+          ...(useSearch ? { tools: [{ googleSearch: {} }] } : {}),
+        },
+      });
+
+      let emitted = false;
+      for await (const chunk of stream) {
+        const text = chunk.text;
+        if (text) {
+          emitted = true;
+          yield useSearch ? text : text.replace(/\s*—\s*/g, ", ");
+        }
+      }
+      if (emitted) return;
+    } catch {
+      if (useSearch) {
+        try {
+          const fallbackStream = await ai.models.generateContentStream({
+            model,
+            contents: [
+              ...chatHistoryFormatted,
+              { role: "user", parts: [{ text: message }] },
+            ],
+            config: {
+              systemInstruction: systemPrompt,
+              temperature: 0.9,
+            },
+          });
+          let emittedFallback = false;
+          for await (const chunk of fallbackStream) {
+            if (chunk.text) {
+              emittedFallback = true;
+              yield chunk.text;
+            }
+          }
+          if (emittedFallback) return;
+        } catch {
+          console.warn(`Streaming attempt with ${model} failed, trying next candidate...`);
+        }
+      } else {
+        console.warn(`Streaming attempt with ${model} failed, trying next candidate...`);
+      }
+    }
+  }
+
+  yield generateOfflinePersonaReply(message, context, evaluation, history);
 }
 
 /**
