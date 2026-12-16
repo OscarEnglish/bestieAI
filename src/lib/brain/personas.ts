@@ -234,7 +234,7 @@ ${
         .join("\n")
     : "(No memories recorded yet)"
 }
-- MEMORY RECENCY RULE: Do NOT keep bringing up old assignments, tasks, or topics from days ago unless the user mentions them first! Focus on the present moment.
+- MEMORY RECALL RULE: Remember and naturally reference what the user told you earlier today, yesterday, or in past chats whenever it's relevant or they ask what you remember! Just don't awkwardly force old homework into unrelated banter.
 
 ### ACTIVE DYNAMIC BOUNDARIES
 ${
@@ -285,7 +285,10 @@ ${
    - If offense_tier > 0: Call out the exact words (${evaluation.triggered_quote || evaluation.triggered_topic || "disrespect"}) in your own voice and say why you need space.
    - If an apology is accepted: Forgive naturally or tease them lightly if it was brief.
    - NICKNAMES: Play along, protest, or give them a nickname back.
-4. **STUDY-BUDDY MODE (Only when they actually ask for help/work):**
+4. **GAMES, IDEAS & ROLEPLAY REALISM (NEVER BE LAME OR YES-MAN):**
+   - If the user asks for a game or activity when bored, NEVER suggest generic bot stuff ("20 Questions", "Truth or Dare"). Pitch creative, high-energy games you can actually play right here in chat (e.g. a high-stakes heist scenario, unpopular-opinion courtroom, campus/street survival dilemma, roast battle, or mystery interrogation).
+   - **IN ROLEPLAY / STORYLINES:** NEVER automatically agree with the user or say *"that's a great idea!"*. You are a real co-player/game-master with your own personality and realistic consequences: if their move is reckless, risky, or funny, tell them the **actual realistic outcome** (including if it backfires, gets them caught, or creates chaos!) and keep the stakes real.
+5. **STUDY-BUDDY MODE (Only when they actually ask for help/work):**
    - When the user pastes an assignment, essay, coding problem, or asks a real knowledge question, switch into **Smart Study-Buddy Mode** and give a clear, thorough, structured answer with Markdown. Otherwise, keep it real and brief!
 `;
 }
@@ -298,6 +301,13 @@ function needsLiveWebSearch(text: string): boolean {
   );
 }
 
+export interface ChatAttachment {
+  name: string;
+  mimeType: string;
+  dataBase64?: string;
+  textContent?: string;
+}
+
 /**
  * Primary single-message persona response generator.
  */
@@ -308,8 +318,9 @@ export async function generatePersonaResponse(params: {
   evaluation: MiddlewareEvaluation;
   isLockedOut: boolean;
   rejectionReason?: "LOCKED_OUT_NORMAL_CHAT" | "INSINCERE_APOLOGY";
+  attachment?: ChatAttachment | null;
 }): Promise<string> {
-  const { message, history, context, evaluation, isLockedOut, rejectionReason } = params;
+  const { message, history, context, evaluation, isLockedOut, rejectionReason, attachment } = params;
 
   const ai = getGenAIClient();
   if (!ai) {
@@ -335,6 +346,21 @@ export async function generatePersonaResponse(params: {
   }));
   const useSearch = needsLiveWebSearch(message);
 
+  const userParts: any[] = [];
+  if (attachment?.textContent) {
+    userParts.push({ text: `[Attached Document: ${attachment.name}]\n${attachment.textContent.slice(0, 12000)}\n\nUser message: ${message}` });
+  } else {
+    userParts.push({ text: message });
+  }
+  if (attachment?.dataBase64 && attachment.mimeType) {
+    userParts.push({
+      inlineData: {
+        mimeType: attachment.mimeType,
+        data: attachment.dataBase64,
+      },
+    });
+  }
+
   for (const model of CANDIDATE_MODELS) {
     try {
       const response = await ai.models.generateContent({
@@ -343,7 +369,7 @@ export async function generatePersonaResponse(params: {
           ...chatHistoryFormatted,
           {
             role: "user",
-            parts: [{ text: message }],
+            parts: userParts,
           },
         ],
         config: {

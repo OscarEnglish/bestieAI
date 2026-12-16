@@ -1,7 +1,7 @@
 "use client";
 
-import React, { useState, useMemo } from "react";
-import { Send, Smile, Sparkles, X, HeartHandshake, Search } from "lucide-react";
+import React, { useState, useMemo, useRef } from "react";
+import { Send, Smile, Sparkles, X, HeartHandshake, Search, Paperclip, FileText, Film } from "lucide-react";
 import { MessageItem, STICKERS } from "./MessageList";
 import { CHAT_THEMES, ChatThemeId, emojiToTwemojiUrl } from "./themes";
 
@@ -122,6 +122,14 @@ const CATEGORY_TABS: Array<{ id: "all" | EmojiItem["cat"]; label: string }> = [
   { id: "study", label: "Study" },
 ];
 
+export interface PendingAttachment {
+  name: string;
+  mimeType: string;
+  dataBase64?: string;
+  textContent?: string;
+  previewUrl?: string;
+}
+
 export interface ChatInputProps {
   input: string;
   setInput: (value: string) => void;
@@ -129,7 +137,7 @@ export interface ChatInputProps {
   loading: boolean;
   replyingTo: MessageItem | null;
   onCancelReply: () => void;
-  onSendMessage: (e?: React.FormEvent) => void;
+  onSendMessage: (e?: React.FormEvent, attachment?: PendingAttachment | null) => void;
   onSendSticker: (stickerKey: string) => void;
   themeId?: ChatThemeId;
   inputRef: React.RefObject<HTMLTextAreaElement | null>;
@@ -151,6 +159,61 @@ export function ChatInput({
   const [pickerTab, setPickerTab] = useState<"emojis" | "stickers">("emojis");
   const [emojiCategory, setEmojiCategory] = useState<"all" | EmojiItem["cat"]>("all");
   const [emojiSearch, setEmojiSearch] = useState("");
+  const [attachment, setAttachment] = useState<PendingAttachment | null>(null);
+  const [attachError, setAttachError] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleFilePicked = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setAttachError(null);
+
+    try {
+      if (file.type.startsWith("image/")) {
+        // Compress images on canvas so large phone photos send fast
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const img = new Image();
+          img.onload = () => {
+            const maxDim = 1200;
+            const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+            const canvas = document.createElement("canvas");
+            canvas.width = Math.round(img.width * scale);
+            canvas.height = Math.round(img.height * scale);
+            const ctx = canvas.getContext("2d");
+            ctx?.drawImage(img, 0, 0, canvas.width, canvas.height);
+            resolve(canvas.toDataURL("image/jpeg", 0.78));
+          };
+          img.onerror = reject;
+          img.src = URL.createObjectURL(file);
+        });
+        const base64 = dataUrl.split(",")[1];
+        setAttachment({ name: file.name, mimeType: "image/jpeg", dataBase64: base64, previewUrl: dataUrl });
+        return;
+      }
+
+      if (file.type.startsWith("text/") || /\.(txt|md|csv|json)$/i.test(file.name)) {
+        const textContent = await file.text();
+        setAttachment({ name: file.name, mimeType: file.type || "text/plain", textContent });
+        return;
+      }
+
+      if (file.size > 3.5 * 1024 * 1024) {
+        setAttachError("File must be under 3.5 MB.");
+        return;
+      }
+
+      const base64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || "").split(",")[1] || "");
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+      setAttachment({ name: file.name, mimeType: file.type || "application/octet-stream", dataBase64: base64 });
+    } catch {
+      setAttachError("Could not read that file.");
+    }
+  };
 
   const filteredEmojis = useMemo(() => {
     const q = emojiSearch.trim().toLowerCase();
@@ -306,8 +369,43 @@ export function ChatInput({
           </div>
         )}
 
+        {/* Pending Attachment Chip */}
+        {attachment && (
+          <div className="mx-3 mt-2 px-3 py-2 rounded-xl bg-black/40 border border-white/15 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              {attachment.previewUrl ? (
+                <img src={attachment.previewUrl} alt={attachment.name} className="w-9 h-9 rounded-lg object-cover shrink-0" />
+              ) : attachment.mimeType.startsWith("video/") ? (
+                <Film className="w-5 h-5 text-emerald-400 shrink-0" />
+              ) : (
+                <FileText className="w-5 h-5 text-emerald-400 shrink-0" />
+              )}
+              <span className="text-xs text-zinc-200 truncate">{attachment.name}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setAttachment(null)}
+              className="p-1 rounded-full text-zinc-400 hover:text-white"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+        {attachError && (
+          <div className="mx-3 mt-1.5 text-[11px] text-red-300">{attachError}</div>
+        )}
+
         {/* ChatGPT-style Rounded Pill Input Form */}
-        <form onSubmit={onSendMessage} className="p-3 sm:px-4 sm:py-3.5">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!input.trim() && !attachment) return;
+            const currentAttach = attachment;
+            setAttachment(null);
+            onSendMessage(e, currentAttach);
+          }}
+          className="p-3 sm:px-4 sm:py-3.5"
+        >
           <div
             className={`flex items-end gap-2 rounded-3xl px-3 py-2 border transition-colors ${
               isLocked
@@ -348,10 +446,27 @@ export function ChatInput({
               className="flex-1 text-base sm:text-sm leading-5 bg-transparent text-zinc-100 placeholder-zinc-500 py-2 focus:outline-none resize-none max-h-36 overflow-y-auto"
             />
 
+            {/* Media Attachment Button */}
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*,video/*,.pdf,.txt,.md,.csv,.json"
+              onChange={handleFilePicked}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="p-2 rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/5 transition-colors shrink-0"
+              title="Attach Photo, Video, or Document"
+            >
+              <Paperclip className="w-4 h-4" />
+            </button>
+
             {/* Send Button */}
             <button
               type="submit"
-              disabled={!input.trim()}
+              disabled={!input.trim() && !attachment}
               className={`p-2 rounded-full text-white font-medium transition-all disabled:opacity-30 disabled:scale-100 active:scale-90 shrink-0 ${
                 isLocked
                   ? "bg-red-600 hover:bg-red-500"

@@ -32,17 +32,20 @@ enum MemoryCategory {
 }
 
 model User {
-  id                 String              @id // Matches Supabase auth.users UUID
-  email              String              @unique
-  username           String?             @unique // Unique nickname for sign-in on any device
-  name               String?
-  styleSummary       String?             // Per-user texting style & greeting summary
-  createdAt          DateTime            @default(now())
-  updatedAt          DateTime            @updatedAt
+  id                     String              @id // Matches Supabase auth.users UUID
+  email                  String              @unique
+  username               String?             @unique // Unique nickname for sign-in on any device
+  name                   String?
+  styleSummary           String?             // Per-user texting style & greeting summary
+  avatarUrl              String?             // User's current profile picture (compressed data URL)
+  previousAvatarUrl      String?             // Previous profile picture for AI comparison
+  onboardedPersonaChoice Boolean             @default(false) // Lets users pick AI-1/AI-2 & name it
+  createdAt              DateTime            @default(now())
+  updatedAt              DateTime            @updatedAt
 
-  relationshipStates RelationshipState[]
-  messages           Message[]
-  memories           UserMemory[]
+  relationshipStates     RelationshipState[]
+  messages               Message[]
+  memories               UserMemory[]
 }
 
 model CollectiveUpgrade {
@@ -125,6 +128,9 @@ model RelationshipState {
   cooldown_until   DateTime?
   offense_tier     Int               @default(0)
   evolved_persona  String?           // Self-written voice, vibe & behavioral adaptations
+  persona_nickname String?           // Custom name given by user to this AI
+  user_nickname    String?           // What this AI calls the user
+  ai_avatar        String?           @default("teddy") // teddy, car, sky, money, boy, girl, bot
   createdAt        DateTime          @default(now())
   updatedAt        DateTime          @updatedAt
 
@@ -160,6 +166,9 @@ model Message {
   sentiment_score     Float              @default(0.0)
   userReaction        String?            // Emoji reaction from user
   aiReaction          String?            // Emoji reaction from AI
+  attachmentType      String?            // "image" | "video" | "document"
+  attachmentName      String?
+  attachmentPreview   String?            // Compressed preview for images
   timestamp           DateTime           @default(now())
 
   replyToId           String?

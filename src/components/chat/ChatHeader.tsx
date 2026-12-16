@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useRef, useEffect } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
@@ -16,8 +16,11 @@ import {
   BellRing,
   Globe,
   LogOut,
+  UserCircle2,
+  ImagePlus,
 } from "lucide-react";
 import { CHAT_THEMES, ChatThemeId } from "./themes";
+import { AI_AVATARS, AiAvatarId } from "./avatars";
 
 export interface PersonaInfo {
   id: string;
@@ -45,6 +48,12 @@ export interface ChatHeaderProps {
   syncingWorld?: boolean;
   themeId?: ChatThemeId;
   onSelectTheme?: (id: ChatThemeId) => void;
+  aiAvatar?: AiAvatarId;
+  personaNickname?: string | null;
+  onOpenProfileModal?: () => void;
+  hasCustomWallpaper?: boolean;
+  onUploadWallpaper?: (dataUrl: string) => void;
+  onClearWallpaper?: () => void;
   memoriesCount: number;
 }
 
@@ -68,12 +77,50 @@ export function ChatHeader({
   syncingWorld = false,
   themeId = "midnight",
   onSelectTheme,
+  aiAvatar = "teddy",
+  personaNickname,
+  onOpenProfileModal,
+  hasCustomWallpaper = false,
+  onUploadWallpaper,
+  onClearWallpaper,
   memoriesCount,
 }: ChatHeaderProps) {
   const router = useRouter();
   const [showMenu, setShowMenu] = useState(false);
+  const menuContainerRef = useRef<HTMLDivElement | null>(null);
   const isAngry = mood === "ANGRY";
   const theme = CHAT_THEMES[themeId] || CHAT_THEMES.midnight;
+
+  useEffect(() => {
+    if (!showMenu) return;
+
+    const handlePointerDown = (e: PointerEvent | MouseEvent | TouchEvent) => {
+      const target = e.target as Node | null;
+      if (menuContainerRef.current && target && !menuContainerRef.current.contains(target)) {
+        setShowMenu(false);
+      }
+    };
+
+    const handleKeyOrFocus = (e: Event) => {
+      const target = e.target as HTMLElement | null;
+      if (e.type === "keydown") {
+        setShowMenu(false);
+        return;
+      }
+      if (target && (target.tagName === "TEXTAREA" || target.tagName === "INPUT")) {
+        setShowMenu(false);
+      }
+    };
+
+    document.addEventListener("pointerdown", handlePointerDown, true);
+    document.addEventListener("focusin", handleKeyOrFocus, true);
+    document.addEventListener("keydown", handleKeyOrFocus, true);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown, true);
+      document.removeEventListener("focusin", handleKeyOrFocus, true);
+      document.removeEventListener("keydown", handleKeyOrFocus, true);
+    };
+  }, [showMenu]);
 
   const handleLogout = async () => {
     const supabase = createClient();
@@ -89,13 +136,13 @@ export function ChatHeader({
       <div className="flex items-center gap-3">
         <div className="relative">
           <div
-            className={`w-10 h-10 rounded-full flex items-center justify-center font-bold text-sm shadow-md transition-colors ${
+            className={`w-10 h-10 rounded-full flex items-center justify-center text-lg shadow-md transition-colors ${
               isAngry
                 ? "bg-red-700 text-white ring-2 ring-red-500 animate-pulse"
-                : "bg-emerald-600 text-white"
+                : `bg-gradient-to-br ${AI_AVATARS[aiAvatar]?.bg || "from-emerald-500 to-teal-700"} text-white`
             }`}
           >
-            {persona?.name ? persona.name.substring(0, 2) : "AI"}
+            {AI_AVATARS[aiAvatar]?.emoji || "🧸"}
           </div>
           <span
             className={`absolute bottom-0 right-0 w-3 h-3 rounded-full border-2 border-[#202c33] ${
@@ -107,7 +154,7 @@ export function ChatHeader({
         <div>
           <div className="flex items-center gap-2">
             <h1 className="text-sm font-semibold text-[#e9edef] leading-tight">
-              {persona?.name || "Bestie AI"}
+              {personaNickname || persona?.name || "Bestie AI"}
             </h1>
 
             {/* Persona Switcher Quick Dropdown */}
@@ -151,7 +198,7 @@ export function ChatHeader({
       </div>
 
       {/* Right: Actions & Tools */}
-      <div className="flex items-center gap-1 sm:gap-1.5 relative">
+      <div ref={menuContainerRef} className="flex items-center gap-1 sm:gap-1.5 relative">
         {isAdmin && !hasGeminiKey && (
           <button
             onClick={onOpenKeyModal}
@@ -240,6 +287,20 @@ export function ChatHeader({
               </button>
             )}
 
+            {/* Profile & AI Avatar */}
+            {onOpenProfileModal && (
+              <button
+                onClick={() => {
+                  onOpenProfileModal();
+                  setShowMenu(false);
+                }}
+                className="w-full px-3 py-2 text-left text-xs text-[#e9edef] hover:bg-[#111b21] flex items-center gap-2.5 transition-colors"
+              >
+                <UserCircle2 className="w-4 h-4 text-sky-400" />
+                <span>My Profile &amp; AI Avatar</span>
+              </button>
+            )}
+
             {/* Learned Memories */}
             <button
               onClick={() => {
@@ -262,7 +323,7 @@ export function ChatHeader({
                 <div className="grid grid-cols-4 gap-1.5">
                   {(Object.keys(CHAT_THEMES) as ChatThemeId[]).map((id) => {
                     const t = CHAT_THEMES[id];
-                    const active = themeId === id;
+                    const active = themeId === id && !hasCustomWallpaper;
                     return (
                       <button
                         key={id}
@@ -276,6 +337,49 @@ export function ChatHeader({
                     );
                   })}
                 </div>
+                {onUploadWallpaper && (
+                  <div className="mt-2 flex items-center gap-1.5">
+                    <label className="flex-1 cursor-pointer px-2.5 py-1.5 rounded-lg bg-[#111b21] hover:bg-[#1a2830] border border-[#2a3942] text-[11px] text-zinc-200 flex items-center justify-center gap-1.5">
+                      <ImagePlus className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>Gallery Wallpaper</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = "";
+                          if (!file) return;
+                          const img = new Image();
+                          img.onload = () => {
+                            const maxDim = 1080;
+                            const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+                            const canvas = document.createElement("canvas");
+                            canvas.width = Math.round(img.width * scale);
+                            canvas.height = Math.round(img.height * scale);
+                            const ctx = canvas.getContext("2d");
+                            ctx?.drawImage(img, 0, 0, canvas.width, canvas.height);
+                            onUploadWallpaper(canvas.toDataURL("image/jpeg", 0.72));
+                            setShowMenu(false);
+                          };
+                          img.src = URL.createObjectURL(file);
+                        }}
+                      />
+                    </label>
+                    {hasCustomWallpaper && onClearWallpaper && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClearWallpaper();
+                          setShowMenu(false);
+                        }}
+                        className="px-2 py-1.5 rounded-lg bg-red-950/50 hover:bg-red-900/60 text-[11px] text-red-300"
+                      >
+                        Reset
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             )}
 

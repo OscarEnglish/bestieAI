@@ -12,6 +12,7 @@ import {
   getRelationshipWithDetails,
   getUserMemories,
   warmPersonaCache,
+  getTotalMessagesCount,
 } from "@/lib/db/queries";
 import { getAuthenticatedAppUser } from "@/lib/supabase/server";
 import { hasGeminiApiKey } from "@/lib/gemini";
@@ -29,7 +30,7 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await req.json();
-    const { action, message, messages, replyToId, personaId, stream } = body;
+    const { action, message, messages, replyToId, personaId, stream, attachment } = body;
     const userId = authUser.id;
 
     // Handle intelligent conversation initiation during 30s inactivity
@@ -54,8 +55,8 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Fast streaming path for single messages
-    if (stream === true && hasSingle && !hasMulti) {
+    // Fast streaming path for single text messages (when no attachment is sent)
+    if (stream === true && hasSingle && !hasMulti && !attachment) {
       const trimmedMsg = message.trim();
       const metaUsername =
         (typeof authUser.user_metadata?.username === "string" && authUser.user_metadata.username) ||
@@ -152,6 +153,7 @@ export async function POST(req: NextRequest) {
       message: hasSingle ? message.trim() : undefined,
       messages: hasMulti ? messages : undefined,
       replyToId: replyToId || null,
+      attachment: attachment || null,
     });
 
     return NextResponse.json(
@@ -200,6 +202,8 @@ export async function GET(req: NextRequest) {
 
     // Detect if the previous chat ended with goodnight/bye and enough time has passed to greet first
     const msgs = relationship?.messages || [];
+    const totalMessages = relationship ? await getTotalMessagesCount(relationship.id) : 0;
+    const hasMoreMessages = totalMessages > msgs.length;
     const lastMsg = msgs[msgs.length - 1];
     const lastUserMsg = [...msgs].reverse().find((m) => m.role === "user");
     const endedWithGoodnight = Boolean(
@@ -216,12 +220,21 @@ export async function GET(req: NextRequest) {
 
     return NextResponse.json({
       status: "ready",
-      user: { id: user.id, name: user.name },
+      user: {
+        id: user.id,
+        name: user.name,
+        username: user.username,
+        avatarUrl: user.avatarUrl || null,
+        previousAvatarUrl: user.previousAvatarUrl || null,
+        onboardedPersonaChoice: user.onboardedPersonaChoice,
+      },
       persona: { id: persona.id, name: persona.name, temperament: persona.temperament },
       all_personas: allPersonas,
       relationship,
       user_memories: userMemories,
       user_style_summary: user.styleSummary || null,
+      has_more_messages: hasMoreMessages,
+      total_messages: totalMessages,
       should_return_greeting: shouldReturnGreeting,
       is_locked: isLocked,
       is_admin: isAdmin,

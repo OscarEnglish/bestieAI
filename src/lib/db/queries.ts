@@ -429,17 +429,19 @@ export async function getFastTurnContext(
         username: true,
         name: true,
         styleSummary: true,
+        avatarUrl: true,
+        previousAvatarUrl: true,
         memories: {
           orderBy: { updatedAt: "desc" },
-          take: 8,
+          take: 20,
         },
         relationshipStates: {
           include: {
             boundaries: true,
             messages: {
               orderBy: { timestamp: "desc" },
-              take: 10,
-              select: { role: true, content: true },
+              take: 24,
+              select: { role: true, content: true, timestamp: true },
             },
           },
         },
@@ -602,6 +604,9 @@ export async function saveMessage(data: {
   content: string;
   sentiment_score?: number;
   replyToId?: string | null;
+  attachmentType?: string | null;
+  attachmentName?: string | null;
+  attachmentPreview?: string | null;
   timestamp?: Date;
 }) {
   let validReplyToId: string | null = null;
@@ -624,6 +629,9 @@ export async function saveMessage(data: {
       content: data.content,
       sentiment_score: data.sentiment_score ?? 0.0,
       replyToId: validReplyToId,
+      attachmentType: data.attachmentType ?? null,
+      attachmentName: data.attachmentName ?? null,
+      attachmentPreview: data.attachmentPreview ?? null,
       timestamp: data.timestamp ?? new Date(),
     },
     include: {
@@ -632,6 +640,46 @@ export async function saveMessage(data: {
       },
     },
   });
+}
+
+export async function getTotalMessagesCount(relationshipStateId: string) {
+  return prisma.message.count({ where: { relationshipStateId } });
+}
+
+export async function getOlderMessagesForRelationship(
+  relationshipStateId: string,
+  cursorId: string,
+  take: number = 40
+) {
+  const cursorMsg = await prisma.message.findFirst({
+    where: { id: cursorId, relationshipStateId },
+    select: { id: true, timestamp: true },
+  });
+
+  if (!cursorMsg) {
+    return { messages: [], hasMore: false };
+  }
+
+  const rows = await prisma.message.findMany({
+    where: {
+      relationshipStateId,
+      OR: [
+        { timestamp: { lt: cursorMsg.timestamp } },
+        { timestamp: cursorMsg.timestamp, id: { lt: cursorMsg.id } },
+      ],
+    },
+    orderBy: [{ timestamp: "desc" }, { id: "desc" }],
+    take: take + 1,
+    include: {
+      replyTo: {
+        select: { id: true, content: true, role: true },
+      },
+    },
+  });
+
+  const hasMore = rows.length > take;
+  const page = rows.slice(0, take).reverse();
+  return { messages: page, hasMore };
 }
 
 export async function getRecentMessages(relationshipStateId: string, take: number = 20) {

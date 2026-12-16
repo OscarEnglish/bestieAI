@@ -27,11 +27,13 @@ import {
 import { extractAndSyncMemories } from "./memory";
 import {
   generateMultiMessageResponses,
+  generatePersonaResponse,
   generatePersonaResponseStream,
   generateInitiatedMessage,
   evolvePersonaVoice,
   BrainPersonaContext,
   ChatHistoryMessage,
+  ChatAttachment,
   UserMessageItem,
   AssistantReplyItem,
   STICKER_CODES,
@@ -68,6 +70,7 @@ export interface ProcessUserTurnParams {
   message?: string;
   messages?: Array<string | InputMessageItem>;
   replyToId?: string | null;
+  attachment?: ChatAttachment | null;
 }
 
 export interface ProcessUserTurnResult {
@@ -115,6 +118,7 @@ export async function processUserTurn({
   message,
   messages,
   replyToId,
+  attachment,
 }: ProcessUserTurnParams): Promise<ProcessUserTurnResult> {
   // 1. Normalize input messages
   const rawInputList: InputMessageItem[] = [];
@@ -169,6 +173,9 @@ export async function processUserTurn({
       role: "user",
       content: raw.content,
       replyToId: raw.replyToId || null,
+      attachmentType: i === 0 && attachment ? (attachment.mimeType.startsWith("image/") ? "image" : attachment.mimeType.startsWith("video/") ? "video" : "document") : null,
+      attachmentName: i === 0 && attachment ? attachment.name : null,
+      attachmentPreview: i === 0 && attachment && attachment.mimeType.startsWith("image/") && attachment.dataBase64 ? `data:${attachment.mimeType};base64,${attachment.dataBase64}` : null,
       timestamp: new Date(now.getTime() + i * 50),
     });
     savedUserMessages.push(createdUserMsg as SavedMessageItem);
@@ -253,6 +260,8 @@ export async function processUserTurn({
       personaTake: w.personaTake,
     })),
     evolved_persona: relationship.evolved_persona,
+    persona_nickname: relationship.persona_nickname,
+    user_nickname: relationship.user_nickname || user.username || user.name,
     user_style_summary: user.styleSummary,
     collectiveUpgrades,
   };
@@ -273,14 +282,29 @@ export async function processUserTurn({
   }));
 
   const tReplyStart = performance.now();
-  const assistantRepliesGenerated = await generateMultiMessageResponses({
-    userMessages: userMessageItems,
-    history: recentHistory,
-    context: brainContext,
-    evaluation,
-    isLockedOut: stateResult.isLocked,
-    rejectionReason: stateResult.rejectionReason,
-  });
+  const assistantRepliesGenerated = attachment
+    ? [
+        {
+          replyToId: userMessageItems[0]?.id || null,
+          content: await generatePersonaResponse({
+            message: userMessageItems[0]?.content || "Check this out",
+            history: recentHistory,
+            context: brainContext,
+            evaluation,
+            isLockedOut: stateResult.isLocked,
+            rejectionReason: stateResult.rejectionReason,
+            attachment,
+          }),
+        },
+      ]
+    : await generateMultiMessageResponses({
+        userMessages: userMessageItems,
+        history: recentHistory,
+        context: brainContext,
+        evaluation,
+        isLockedOut: stateResult.isLocked,
+        rejectionReason: stateResult.rejectionReason,
+      });
   const aiReplyMs = Math.round(performance.now() - tReplyStart);
 
   // 10. Persist Generated Assistant Replies (and parse optional [REACT:<emoji>] tag)
@@ -484,10 +508,13 @@ export async function prepareStreamingTurn(params: {
   const hotKey = `${user.id}:${persona.id}`;
 
   // Merge any ultra-recent turns from memory so rapid back-to-back texts never miss context
-  const dbHistory = (relationship.messages || []).map((m) => ({
-    role: m.role as "user" | "assistant" | "system",
-    content: m.content,
-  }));
+  const dbHistory = (relationship.messages || [])
+    .slice()
+    .reverse()
+    .map((m) => ({
+      role: m.role as "user" | "assistant" | "system",
+      content: m.content,
+    }));
   const recentHistory = mergeHotHistory(hotKey, dbHistory);
 
   // Immediately record user message in hot buffer AND fire DB save in parallel with Gemini!
@@ -561,6 +588,8 @@ export async function prepareStreamingTurn(params: {
       personaTake: w.personaTake,
     })),
     evolved_persona: relationship.evolved_persona,
+    persona_nickname: relationship.persona_nickname,
+    user_nickname: relationship.user_nickname || user.username || user.name,
     user_style_summary: user.styleSummary,
     collectiveUpgrades,
   };
@@ -746,6 +775,8 @@ export async function processProactiveCheck({
       personaTake: w.personaTake,
     })),
     evolved_persona: relationship.evolved_persona,
+    persona_nickname: relationship.persona_nickname,
+    user_nickname: relationship.user_nickname || user.username || user.name,
     user_style_summary: user.styleSummary,
     collectiveUpgrades,
   };

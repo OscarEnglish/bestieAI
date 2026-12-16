@@ -15,7 +15,19 @@ import {
   Globe,
   GitBranch,
   Cpu,
+  Users,
+  ChevronLeft,
+  ChevronRight,
 } from "lucide-react";
+
+interface AdminUserRow {
+  id: string;
+  email: string;
+  username?: string | null;
+  name?: string | null;
+  createdAt: string;
+  _count: { messages: number; memories: number };
+}
 
 interface CollectiveUpgradeRow {
   id: string;
@@ -116,6 +128,11 @@ export default function AdminTelemetryPage() {
   const [evolving, setEvolving] = useState(false);
   const [pushingGit, setPushingGit] = useState(false);
   const [evolveStatus, setEvolveStatus] = useState<string | null>(null);
+  const [usersList, setUsersList] = useState<AdminUserRow[]>([]);
+  const [usersPage, setUsersPage] = useState(1);
+  const [usersTotalPages, setUsersTotalPages] = useState(1);
+  const [usersTotalCount, setUsersTotalCount] = useState(0);
+  const [usersSearch, setUsersSearch] = useState("");
 
   const handleSyncWorld = async (personaId: string) => {
     try {
@@ -150,13 +167,23 @@ export default function AdminTelemetryPage() {
         setPatterns(evoJson.patterns || null);
         setGithubConfigured(Boolean(evoJson.github_configured));
       }
+
+      const usersRes = await fetch(
+        `/api/admin/users?page=${usersPage}&pageSize=20&search=${encodeURIComponent(usersSearch)}`
+      );
+      if (usersRes.ok) {
+        const usersJson = await usersRes.json();
+        setUsersList(usersJson.users || []);
+        setUsersTotalPages(usersJson.totalPages || 1);
+        setUsersTotalCount(usersJson.totalUsers || 0);
+      }
     } catch (err) {
       console.error("Telemetry error:", err);
     } finally {
       setLoading(false);
       setRefreshing(false);
     }
-  }, []);
+  }, [usersPage, usersSearch]);
 
   useEffect(() => {
     loadTelemetry();
@@ -609,6 +636,93 @@ export default function AdminTelemetryPage() {
                   ))}
                 </div>
               )}
+            </section>
+
+            {/* Admin-Only Paginated Users List */}
+            <section className="rounded-2xl bg-[#121824] border border-white/10 p-5 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-sm font-bold text-white flex items-center gap-2">
+                    <Users className="w-4 h-4 text-sky-400" />
+                    All Users ({usersTotalCount})
+                  </h2>
+                  <p className="text-[11px] text-zinc-400 mt-0.5">
+                    Admin-only directory with pagination (20 per page). Private messages are hidden.
+                  </p>
+                </div>
+                <input
+                  type="text"
+                  value={usersSearch}
+                  onChange={(e) => {
+                    setUsersPage(1);
+                    setUsersSearch(e.target.value);
+                  }}
+                  placeholder="Search nickname or email..."
+                  className="bg-black/30 border border-white/10 rounded-xl px-3 py-1.5 text-xs text-white placeholder-zinc-500 outline-none focus:border-sky-400/60"
+                />
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-white/10 text-zinc-400">
+                      <th className="py-2 pr-3">Nickname</th>
+                      <th className="py-2 pr-3">Email</th>
+                      <th className="py-2 pr-3">Messages</th>
+                      <th className="py-2 pr-3">Memories</th>
+                      <th className="py-2">Joined</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/5">
+                    {usersList.map((u) => (
+                      <tr key={u.id} className="hover:bg-white/[0.02]">
+                        <td className="py-2.5 pr-3 font-medium text-white">
+                          {u.username || u.name || "—"}
+                        </td>
+                        <td className="py-2.5 pr-3 text-zinc-300">{u.email}</td>
+                        <td className="py-2.5 pr-3 text-zinc-300">{u._count.messages}</td>
+                        <td className="py-2.5 pr-3 text-emerald-300">{u._count.memories}</td>
+                        <td className="py-2.5 text-zinc-500">
+                          {new Date(u.createdAt).toLocaleDateString()}
+                        </td>
+                      </tr>
+                    ))}
+                    {usersList.length === 0 && (
+                      <tr>
+                        <td colSpan={5} className="py-6 text-center text-zinc-500">
+                          No users found.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="flex items-center justify-between pt-2 border-t border-white/10 text-xs text-zinc-400">
+                <span>
+                  Page {usersPage} of {usersTotalPages} ({usersTotalCount} total users)
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={usersPage <= 1}
+                    onClick={() => setUsersPage((p) => Math.max(1, p - 1))}
+                    className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 disabled:opacity-40 flex items-center gap-1"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                    Prev
+                  </button>
+                  <button
+                    type="button"
+                    disabled={usersPage >= usersTotalPages}
+                    onClick={() => setUsersPage((p) => Math.min(usersTotalPages, p + 1))}
+                    className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 disabled:opacity-40 flex items-center gap-1"
+                  >
+                    Next
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
             </section>
 
             {/* UserMemory Log */}
