@@ -436,6 +436,13 @@ export async function generatePersonaResponse(params: {
         return useSearch ? raw : raw.replace(/\s*—\s*/g, ", ");
       }
     } catch (e: any) {
+      const status = e?.status || e?.code;
+      const errMsg = String(e?.message || "");
+      // If quota exceeded (429), unavailable (503), or missing (404), skip straight to next model
+      if (status === 429 || status === 503 || status === 404 || /429|quota|503|404/i.test(errMsg)) {
+        console.warn(`Model ${model} unavailable (${status || "err"}), switching to next fallback...`);
+        continue;
+      }
       // Retry without tools / thinkingConfig while ALWAYS preserving userParts (including attachments!)
       try {
         const fallbackRes = await ai.models.generateContent({
