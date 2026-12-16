@@ -23,6 +23,7 @@ import {
   getCooldownDurationMs,
   computeStateTransition,
   calibrateBoundaryFlag,
+  applyDailyXpCap,
 } from "./stateMachine";
 import { extractAndSyncMemories } from "./memory";
 import {
@@ -223,8 +224,8 @@ export async function processUserTurn({
       : await evaluateSentimentWithGemini(combinedText, sentimentContext);
   const aiSentimentMs = Math.round(performance.now() - tSentStart);
 
-  // 6. Compute State Transitions (Mood, Tier, Cooldown)
-  const stateResult = computeStateTransition({
+  // 6. Compute State Transitions (Mood, Tier, Cooldown) + Daily XP Cap (max +12/day)
+  const rawStateResult = computeStateTransition({
     currentMood: relationship.current_mood,
     currentFriendshipScore: relationship.friendship_score,
     currentTier: relationship.tier,
@@ -233,6 +234,18 @@ export async function processUserTurn({
     evaluation,
     now,
   });
+  const xpCapped = applyDailyXpCap({
+    currentScore: relationship.friendship_score,
+    rawDelta: rawStateResult.nextFriendshipScore - relationship.friendship_score,
+    dailyXpGain: relationship.daily_xp_gain,
+    dailyXpDate: relationship.daily_xp_date,
+    now,
+  });
+  const stateResult = {
+    ...rawStateResult,
+    nextFriendshipScore: xpCapped.nextScore,
+    nextTier: xpCapped.nextTier,
+  };
 
   // 7. Fluid Flag Calibration (RED -> ORANGE -> YELLOW -> GREEN)
   const calibrationResult = calibrateBoundaryFlag(
@@ -420,6 +433,9 @@ export async function processUserTurn({
     current_mood: stateResult.nextMood,
     cooldown_until: stateResult.nextCooldownUntil,
     offense_tier: stateResult.nextOffenseTier,
+    daily_xp_gain: xpCapped.nextDailyXpGain,
+    daily_xp_date: xpCapped.nextDailyXpDate,
+    last_user_message_at: now,
   });
   const dbUpdateStateMs = Math.round(performance.now() - tStateStart);
   const totalServerMs = Math.round(performance.now() - tStart);
@@ -682,7 +698,7 @@ export async function persistStreamingTurnAfterReply(params: {
   const finalEval = await evaluateSentimentWithGemini(userMessageText, sentimentContext).catch(
     () => prepared.evaluation
   );
-  const finalState = computeStateTransition({
+  const rawFinalState = computeStateTransition({
     currentMood: relationship.current_mood,
     currentFriendshipScore: relationship.friendship_score,
     currentTier: relationship.tier,
@@ -691,6 +707,18 @@ export async function persistStreamingTurnAfterReply(params: {
     evaluation: finalEval,
     now,
   });
+  const streamXp = applyDailyXpCap({
+    currentScore: relationship.friendship_score,
+    rawDelta: rawFinalState.nextFriendshipScore - relationship.friendship_score,
+    dailyXpGain: relationship.daily_xp_gain,
+    dailyXpDate: relationship.daily_xp_date,
+    now,
+  });
+  const finalState = {
+    ...rawFinalState,
+    nextFriendshipScore: streamXp.nextScore,
+    nextTier: streamXp.nextTier,
+  };
 
   const calibrationResult = calibrateBoundaryFlag(
     relationship.boundaries,
@@ -711,6 +739,9 @@ export async function persistStreamingTurnAfterReply(params: {
     current_mood: finalState.nextMood,
     cooldown_until: finalState.nextCooldownUntil,
     offense_tier: finalState.nextOffenseTier,
+    daily_xp_gain: streamXp.nextDailyXpGain,
+    daily_xp_date: streamXp.nextDailyXpDate,
+    last_user_message_at: now,
   }).catch(() => {});
 
   await extractAndSyncMemories({

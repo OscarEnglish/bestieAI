@@ -56,6 +56,8 @@ export interface ChatHeaderProps {
   onClearWallpaper?: () => void;
   wallpaperDim?: number;
   onChangeWallpaperDim?: (dim: number) => void;
+  pushEnabled?: boolean;
+  onTogglePush?: () => void;
   memoriesCount: number;
 }
 
@@ -87,6 +89,8 @@ export function ChatHeader({
   onClearWallpaper,
   wallpaperDim = 62,
   onChangeWallpaperDim,
+  pushEnabled = false,
+  onTogglePush,
   memoriesCount,
 }: ChatHeaderProps) {
   const router = useRouter();
@@ -135,7 +139,10 @@ export function ChatHeader({
   };
 
   return (
-    <header className={`h-14 px-4 ${theme.barBg} border-b border-white/10 flex items-center justify-between z-20 shrink-0 transition-colors duration-500`}>
+    <header
+      style={{ paddingTop: "max(0.5rem, env(safe-area-inset-top))" }}
+      className={`min-h-[3.5rem] pb-2 px-4 ${theme.barBg} border-b border-white/10 flex items-center justify-between z-20 shrink-0 transition-colors duration-500`}
+    >
       {/* Left: Avatar, Name & Status */}
       <div className="flex items-center gap-3">
         <div className="relative">
@@ -402,6 +409,20 @@ export function ChatHeader({
                   </div>
                 )}
               </div>
+            )}
+
+            {/* Notifications Toggle */}
+            {onTogglePush && (
+              <button
+                onClick={() => {
+                  onTogglePush();
+                  setShowMenu(false);
+                }}
+                className="w-full px-3 py-2 text-left text-xs text-[#e9edef] hover:bg-[#111b21] flex items-center gap-2.5 transition-colors border-b border-[#111b21]"
+              >
+                <BellRing className={`w-4 h-4 ${pushEnabled ? "text-emerald-400" : "text-zinc-400"}`} />
+                <span>{pushEnabled ? "Check-In Alerts: ON" : "Enable Check-In Alerts"}</span>
+              </button>
             )}
 
             {/* Admin-Only Tools */}

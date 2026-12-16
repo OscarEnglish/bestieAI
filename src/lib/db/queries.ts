@@ -496,6 +496,11 @@ export async function updateRelationshipState(
     cooldown_until?: Date | null;
     offense_tier?: number;
     evolved_persona?: string | null;
+    daily_xp_gain?: number;
+    daily_xp_date?: string | null;
+    last_user_message_at?: Date | null;
+    last_decay_applied_at?: Date | null;
+    last_push_sent_at?: Date | null;
   }
 ) {
   return prisma.relationshipState.update({

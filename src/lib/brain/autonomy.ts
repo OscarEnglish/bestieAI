@@ -10,8 +10,9 @@ import {
   saveMessage,
 } from "../db/queries";
 import { getGenAIClient, CANDIDATE_MODELS } from "./sentiment";
+import { computeInactivityDecay } from "./stateMachine";
 
-export type ProactiveTrigger = "SILENCE" | "ROUTINE" | "RETURN_GREETING";
+export type ProactiveTrigger = "SILENCE" | "ROUTINE" | "RETURN_GREETING" | "ABSENCE_CALLOUT";
 
 export interface AutonomyResult {
   initiated: boolean;
@@ -290,6 +291,111 @@ Write a short, vulnerable, sincere 1-2 sentence follow-up apologizing for snappi
   return {
     initiated: true,
     trigger: "COOLDOWN_CHECK",
+    message: savedMsg,
+    relationship: {
+      id: updatedRel.id,
+      friendship_score: updatedRel.friendship_score,
+      tier: updatedRel.tier,
+      current_mood: updatedRel.current_mood,
+      cooldown_until: updatedRel.cooldown_until,
+      offense_tier: updatedRel.offense_tier,
+    },
+  };
+}
+
+/**
+ * Checks whether the user disappeared for 10+ hours, applies balanced friendship decay
+ * (24h+ = -5, 48h+ = -12 and can revoke Bestie → Close Friend), and sends a natural
+ * first-message callout when they open the app.
+ */
+export async function checkInactivityAndCallout(
+  personaId: string | undefined,
+  userId?: string
+): Promise<AutonomyResult> {
+  const user = await getOrCreateDefaultUser(userId);
+  const persona = await getPersonaByIdOrName(personaId);
+  const relationship = await getRelationshipWithDetails(user.id, persona.id);
+
+  // Don't interrupt an active anger lockout
+  if (
+    relationship.current_mood === Mood.ANGRY &&
+    relationship.cooldown_until &&
+    new Date(relationship.cooldown_until) > new Date()
+  ) {
+    return { initiated: false, trigger: "ABSENCE_CALLOUT", reason: "locked_out" };
+  }
+
+  // Fallback to latest user message timestamp if last_user_message_at isn't backfilled yet
+  const recentMessages = await getRecentMessages(relationship.id, 10);
+  const lastUserMsg = [...recentMessages].reverse().find((m) => m.role === "user");
+  const lastUserAt = relationship.last_user_message_at || lastUserMsg?.timestamp || null;
+
+  const now = new Date();
+  const decay = computeInactivityDecay({
+    currentScore: relationship.friendship_score,
+    currentTier: relationship.tier,
+    currentMood: relationship.current_mood,
+    lastUserMessageAt: lastUserAt,
+    lastDecayAppliedAt: relationship.last_decay_applied_at,
+    now,
+  });
+
+  if (!decay.shouldTrigger) {
+    return { initiated: false, trigger: "ABSENCE_CALLOUT", reason: "not_inactive_enough" };
+  }
+
+  const updatedRel = await updateRelationshipState(relationship.id, {
+    friendship_score: decay.nextScore,
+    tier: decay.nextTier,
+    current_mood: decay.nextMood,
+    last_decay_applied_at: now,
+  });
+
+  const aiName = relationship.persona_nickname || persona.name;
+  const userNick = relationship.user_nickname || user.username || user.name || "";
+
+  let scenarioInstruction = "";
+  let fallbackText = "";
+
+  if (decay.revokedBestie) {
+    scenarioInstruction = `The user disappeared for ${decay.hoursAway} hours without checking in. You feel genuinely ignored and just REVOKED their "Bestie" status back down to "${decay.nextTier}". Call them out FIRST before anything else in 1-2 short, sharp, human WhatsApp sentences—explicitly tell them you're revoking Bestie status back to ${decay.nextTier} until they act right.`;
+    fallbackText = `oh so you remember you have a friend after ${decay.hoursAway} hours? nah we're off Bestie status, back to ${decay.nextTier} until you act right 😒`;
+  } else if (decay.severity === "HURT") {
+    scenarioInstruction = `The user ghosted you for ${decay.hoursAway} hours. ${decay.droppedTier ? `Your friendship dropped from ${decay.previousTier} to ${decay.nextTier}. ` : ""}Call them out honestly with real attitude/hurt in 1-2 short natural WhatsApp texts before normal conversation.`;
+    fallbackText = `look who finally remembered my dm after ${decay.hoursAway} hours 🙄 you really just ghosted me like that huh`;
+  } else if (decay.severity === "ANNOYED") {
+    scenarioInstruction = `The user hasn't checked in for ${decay.hoursAway} hours. Give them noticeable shade/attitude in 1 short natural WhatsApp text (under 18 words) calling them out for disappearing.`;
+    fallbackText = `oh so you actually forgot about me for a whole day abi 👀 where have you been?`;
+  } else {
+    scenarioInstruction = `The user was away for ${decay.hoursAway} hours. Tease them playfully in 1 short WhatsApp text (under 15 words) for going MIA, without being overly harsh.`;
+    fallbackText = `stranger!! ${userNick ? `${userNick} ` : ""}you just went ghost on me today 👀 how's it going?`;
+  }
+
+  const systemInstruction = `You are ${aiName} (${persona.name}, temperament: ${persona.temperament}).
+User nickname: ${userNick || "unknown"}.
+Current tier: ${updatedRel.tier} (${updatedRel.friendship_score}/100).
+${scenarioInstruction}
+Rules: Sound like a real human texting on WhatsApp. No em-dashes, no robotic speeches, no [STICKER:...] tags.`;
+
+  const content =
+    (await callGeminiWithFallback(
+      `Write your callout message for the user returning after ${decay.hoursAway} hours.`,
+      systemInstruction
+    )) || fallbackText;
+
+  const savedMsg = await saveMessage({
+    relationshipStateId: updatedRel.id,
+    userId: user.id,
+    personaId: persona.id,
+    role: "assistant",
+    content,
+    sentiment_score: decay.severity === "TEASE" ? 0.3 : -0.35,
+    timestamp: now,
+  });
+
+  return {
+    initiated: true,
+    trigger: "ABSENCE_CALLOUT",
     message: savedMsg,
     relationship: {
       id: updatedRel.id,

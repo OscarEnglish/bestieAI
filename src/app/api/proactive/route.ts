@@ -2,11 +2,12 @@ import { NextRequest, NextResponse } from "next/server";
 import {
   generateProactiveMessage,
   checkOverreactionApology,
+  checkInactivityAndCallout,
 } from "@/lib/brain/autonomy";
 import { getAuthenticatedAppUser } from "@/lib/supabase/server";
 import { hasGeminiApiKey } from "@/lib/gemini";
 
-const VALID_TRIGGERS = ["SILENCE", "ROUTINE", "COOLDOWN_CHECK"] as const;
+const VALID_TRIGGERS = ["SILENCE", "ROUTINE", "COOLDOWN_CHECK", "RETURN_GREETING", "ABSENCE_CALLOUT"] as const;
 type TriggerType = (typeof VALID_TRIGGERS)[number];
 
 /**
@@ -38,6 +39,8 @@ export async function POST(req: NextRequest) {
     const result =
       trigger === "COOLDOWN_CHECK"
         ? await checkOverreactionApology(personaId, userId)
+        : trigger === "ABSENCE_CALLOUT"
+        ? await checkInactivityAndCallout(personaId, userId)
         : await generateProactiveMessage(personaId, trigger, userId);
 
     return NextResponse.json({

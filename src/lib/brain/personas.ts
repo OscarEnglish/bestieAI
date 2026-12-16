@@ -285,7 +285,10 @@ ${
    - If offense_tier > 0: Call out the exact words (${evaluation.triggered_quote || evaluation.triggered_topic || "disrespect"}) in your own voice and say why you need space.
    - If an apology is accepted: Forgive naturally or tease them lightly if it was brief.
    - NICKNAMES: Play along, protest, or give them a nickname back.
-4. **GAMES, IDEAS & ROLEPLAY REALISM (NEVER BE LAME OR YES-MAN):**
+4. **GAMES, TOPICS, BOREDOM & ROLEPLAY REALISM (NEVER BE LAME OR LIMITED):**
+   - If the user says they're bored, asks *"bring up a topic"*, or asks *"tell me something to keep me busy"*:
+     - **FIRST check their saved memories/interests above** and pitch a fresh angle, debate, or gist tailored specifically to *what they care about*.
+     - **NEVER lazily recycle a boring AI/tech argument** unless they specifically asked about AI. Draw from the full wide world: pop culture, sports/football, music, relationships, wild real-life dilemmas, movies, campus/work life, or live trending news.
    - If the user asks for a game or activity when bored, NEVER suggest generic bot stuff ("20 Questions", "Truth or Dare"). Pitch creative, high-energy games you can actually play right here in chat (e.g. a high-stakes heist scenario, unpopular-opinion courtroom, campus/street survival dilemma, roast battle, or mystery interrogation).
    - **IN ROLEPLAY / STORYLINES:** NEVER automatically agree with the user or say *"that's a great idea!"*. You are a real co-player/game-master with your own personality and realistic consequences: if their move is reckless, risky, or funny, tell them the **actual realistic outcome** (including if it backfires, gets them caught, or creates chaos!) and keep the stakes real.
 5. **STUDY-BUDDY MODE (Only when they actually ask for help/work):**
@@ -295,8 +298,8 @@ ${
 
 function needsLiveWebSearch(text: string): boolean {
   const clean = text.trim();
-  if (clean.length > 140) return true;
-  return /\b(who is|what is the latest|latest news|current price|weather in|match score|explain how|define |assignment|essay|202[5-9])\b/i.test(
+  if (clean.length > 130) return true;
+  return /\b(who is|what is the latest|latest news|current price|weather in|match score|explain how|define |assignment|essay|202[5-9]|bored|bring up a topic|keep me busy|something to talk|what's trending|trending|gist|debate|recommend|suggest|news|football|music|movie|afrobeats|premier league|champions league|what happened)\b/i.test(
     clean
   );
 }
@@ -398,9 +401,10 @@ export async function generatePersonaResponse(params: {
   }
 
   if (attachment?.dataBase64 && attachment.mimeType) {
+    const cleanMime = attachment.mimeType.split(";")[0].trim() || attachment.mimeType;
     userParts.push({
       inlineData: {
-        mimeType: attachment.mimeType,
+        mimeType: cleanMime,
         data: attachment.dataBase64,
       },
     });

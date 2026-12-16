@@ -102,7 +102,7 @@ export interface MessageListProps {
   hasMoreMessages?: boolean;
   loadingOlder?: boolean;
   onLoadOlderMessages?: () => void;
-  onEditMessage?: (messageId: string, newContent: string) => Promise<void>;
+  onStartEdit?: (msg: MessageItem) => void;
   onReactMessage?: (messageId: string, emoji: string) => void;
   onFeedbackReply?: (messageId: string, rating: "UP" | "DOWN") => void;
   feedbackMap?: Record<string, "UP" | "DOWN">;
@@ -235,7 +235,7 @@ export function MessageList({
   hasMoreMessages = false,
   loadingOlder = false,
   onLoadOlderMessages,
-  onEditMessage,
+  onStartEdit,
   onReactMessage,
   onFeedbackReply,
   feedbackMap = {},
@@ -250,9 +250,6 @@ export function MessageList({
   const [swipingId, setSwipingId] = React.useState<string | null>(null);
   const [swipeOffset, setSwipeOffset] = React.useState<number>(0);
   const [openReactId, setOpenReactId] = useState<string | null>(null);
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [editDraft, setEditDraft] = useState("");
-  const [savingEdit, setSavingEdit] = useState(false);
 
   const mainRef = useRef<HTMLElement | null>(null);
   const prevScrollHeightRef = useRef<number | null>(null);
@@ -464,19 +461,20 @@ export function MessageList({
                   }`}
                 >
                   <div className="flex items-center gap-1 opacity-75 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
-                    {onEditMessage && msg.id && !String(msg.id).startsWith("user-") && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditingId(msg.id!);
-                          setEditDraft(msg.content);
-                        }}
-                        className="p-1 text-zinc-400 hover:text-zinc-200 transition-colors"
-                        title="Edit message"
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                      </button>
-                    )}
+                    {onStartEdit &&
+                      msg.id &&
+                      !String(msg.id).startsWith("user-") &&
+                      !String(msg.id).startsWith("temp-") &&
+                      msg.attachmentType !== "audio" && (
+                        <button
+                          type="button"
+                          onClick={() => onStartEdit(msg)}
+                          className="p-1 text-zinc-400 hover:text-zinc-200 transition-colors"
+                          title="Edit message"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     <button
                       onClick={() => onStartReply(msg)}
                       className="p-1 text-zinc-400 hover:text-zinc-200 transition-colors"
@@ -498,48 +496,11 @@ export function MessageList({
                         <p className="text-xs text-zinc-400 truncate">{msg.replyTo.content}</p>
                       </div>
                     )}
-                    {editingId === msg.id && onEditMessage ? (
-                      <div className="space-y-2 min-w-[200px]">
-                        <textarea
-                          rows={2}
-                          value={editDraft}
-                          onChange={(e) => setEditDraft(e.target.value)}
-                          className="w-full bg-black/30 border border-white/20 rounded-xl px-2.5 py-1.5 text-sm text-white outline-none resize-none"
-                        />
-                        <div className="flex items-center justify-end gap-1.5">
-                          <button
-                            type="button"
-                            disabled={savingEdit}
-                            onClick={() => setEditingId(null)}
-                            className="px-2 py-1 rounded-lg bg-black/30 text-xs text-zinc-300 hover:text-white flex items-center gap-1"
-                          >
-                            <X className="w-3 h-3" />
-                            Cancel
-                          </button>
-                          <button
-                            type="button"
-                            disabled={savingEdit || !editDraft.trim()}
-                            onClick={async () => {
-                              setSavingEdit(true);
-                              try {
-                                await onEditMessage(msg.id!, editDraft.trim());
-                                setEditingId(null);
-                              } finally {
-                                setSavingEdit(false);
-                              }
-                            }}
-                            className="px-2.5 py-1 rounded-lg bg-white text-black text-xs font-semibold hover:bg-zinc-200 flex items-center gap-1 disabled:opacity-50"
-                          >
-                            {savingEdit ? <Loader2 className="w-3 h-3 animate-spin" /> : <Check className="w-3 h-3" />}
-                            Save
-                          </button>
-                        </div>
-                      </div>
-                    ) : (
-                      <>
+                    <>
                         {(msg.attachmentType === "audio" || msg.attachmentPreview?.startsWith("data:audio/")) && msg.attachmentPreview ? (
                           <audio
                             controls
+                            preload="metadata"
                             src={msg.attachmentPreview}
                             className="mb-1.5 h-9 max-w-[230px] rounded-lg"
                           />
@@ -562,7 +523,6 @@ export function MessageList({
                         )}
                         {renderMessageContent(msg.content, true)}
                       </>
-                    )}
                     <div className="flex items-center justify-end gap-1.5 mt-1">
                       {(msg.aiReaction || msg.userReaction) && (
                         <span className="text-xs px-1.5 py-0.5 rounded-full bg-black/30 border border-white/10">

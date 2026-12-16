@@ -1,9 +1,10 @@
 "use client";
 
 import React, { useState, useMemo, useRef, useEffect } from "react";
-import { Send, Smile, Sparkles, X, HeartHandshake, Search, Paperclip, FileText, Film, Mic, Trash2 } from "lucide-react";
+import { Send, Smile, Sparkles, X, HeartHandshake, Search, Paperclip, FileText, Film, Mic, Trash2, Check, Pencil } from "lucide-react";
 import { MessageItem, STICKERS } from "./MessageList";
 import { CHAT_THEMES, ChatThemeId, emojiToTwemojiUrl } from "./themes";
+import { WavVoiceRecorder } from "@/lib/audio/wavRecorder";
 
 function EmojiGraphic({ emoji, sizeClass = "w-6 h-6" }: { emoji: string; sizeClass?: string }) {
   const [failed, setFailed] = useState(false);
@@ -137,6 +138,9 @@ export interface ChatInputProps {
   loading: boolean;
   replyingTo: MessageItem | null;
   onCancelReply: () => void;
+  editingMessage?: MessageItem | null;
+  onCancelEdit?: () => void;
+  onSubmitEdit?: (messageId: string, newContent: string) => Promise<void> | void;
   onSendMessage: (e?: React.FormEvent, attachment?: PendingAttachment | null) => void;
   onSendSticker: (stickerKey: string) => void;
   themeId?: ChatThemeId;
@@ -147,8 +151,12 @@ export function ChatInput({
   input,
   setInput,
   isLocked,
+  loading,
   replyingTo,
   onCancelReply,
+  editingMessage = null,
+  onCancelEdit,
+  onSubmitEdit,
   onSendMessage,
   onSendSticker,
   themeId = "midnight",
@@ -163,16 +171,17 @@ export function ChatInput({
   const [attachError, setAttachError] = useState<string | null>(null);
   const [isRecording, setIsRecording] = useState(false);
   const [recordSeconds, setRecordSeconds] = useState(0);
+  const [waveBars, setWaveBars] = useState<number[]>(() => Array(20).fill(0.12));
+  const [micActive, setMicActive] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-  const audioChunksRef = useRef<Blob[]>([]);
+  const wavRecorderRef = useRef<WavVoiceRecorder | null>(null);
   const recordTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const streamRef = useRef<MediaStream | null>(null);
 
   useEffect(() => {
     return () => {
       if (recordTimerRef.current) clearInterval(recordTimerRef.current);
-      if (streamRef.current) streamRef.current.getTracks().forEach((t) => t.stop());
+      wavRecorderRef.current?.cancel();
+      wavRecorderRef.current = null;
     };
   }, []);
 
@@ -182,79 +191,69 @@ export function ChatInput({
     return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
   };
 
-  const stopStreamTracks = () => {
+  const clearRecordTimer = () => {
     if (recordTimerRef.current) {
       clearInterval(recordTimerRef.current);
       recordTimerRef.current = null;
-    }
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((t) => t.stop());
-      streamRef.current = null;
     }
   };
 
   const startRecording = async () => {
     setAttachError(null);
-    if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
-      setAttachError("Voice recording isn't supported in this browser.");
-      return;
-    }
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      streamRef.current = stream;
-      const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
-        ? "audio/webm;codecs=opus"
-        : MediaRecorder.isTypeSupported("audio/mp4")
-        ? "audio/mp4"
-        : "";
-      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
-      audioChunksRef.current = [];
-      recorder.ondataavailable = (ev) => {
-        if (ev.data && ev.data.size > 0) audioChunksRef.current.push(ev.data);
-      };
-      mediaRecorderRef.current = recorder;
-      recorder.start();
+      const recorder = new WavVoiceRecorder();
+      wavRecorderRef.current = recorder;
+      setWaveBars(Array(20).fill(0.1));
+      setMicActive(false);
+      await recorder.start((level) => {
+        if (level > 0.14) setMicActive(true);
+        setWaveBars((prev) => [...prev.slice(1), level]);
+      });
       setRecordSeconds(0);
       setIsRecording(true);
       recordTimerRef.current = setInterval(() => {
         setRecordSeconds((s) => s + 1);
       }, 1000);
-    } catch {
-      setAttachError("Microphone permission denied or unavailable.");
-      stopStreamTracks();
+    } catch (err: any) {
+      setAttachError(err?.message || "Microphone permission denied or unavailable.");
+      wavRecorderRef.current?.cancel();
+      wavRecorderRef.current = null;
+      clearRecordTimer();
     }
   };
 
   const cancelRecording = () => {
-    const rec = mediaRecorderRef.current;
-    if (rec && rec.state !== "inactive") {
-      rec.onstop = null;
-      rec.stop();
-    }
-    audioChunksRef.current = [];
-    stopStreamTracks();
+    wavRecorderRef.current?.cancel();
+    wavRecorderRef.current = null;
+    clearRecordTimer();
     setIsRecording(false);
     setRecordSeconds(0);
+    setMicActive(false);
   };
 
-  const finishAndSendRecording = () => {
-    const rec = mediaRecorderRef.current;
-    if (!rec || rec.state === "inactive") {
-      cancelRecording();
-      return;
-    }
-    const durationLabel = formatDuration(recordSeconds);
-    rec.onstop = async () => {
-      const actualMime = rec.mimeType || "audio/webm";
-      const blob = new Blob(audioChunksRef.current, { type: actualMime });
-      audioChunksRef.current = [];
-      stopStreamTracks();
-      setIsRecording(false);
-      setRecordSeconds(0);
+  const finishAndSendRecording = async () => {
+    const rec = wavRecorderRef.current;
+    wavRecorderRef.current = null;
+    clearRecordTimer();
+    setIsRecording(false);
+    const fallbackDuration = recordSeconds;
+    setRecordSeconds(0);
+    setMicActive(false);
 
-      if (blob.size === 0) return;
-      if (blob.size > 3.5 * 1024 * 1024) {
-        setAttachError("Voice note must be under 3.5 MB.");
+    if (!rec) return;
+
+    try {
+      const result = await rec.stop();
+      if (!result || result.blob.size === 0) {
+        setAttachError("Could not capture audio. Please try again.");
+        return;
+      }
+      if (!result.hasSound) {
+        setAttachError("Mic didn't pick up your voice — check mic volume/mute and try again.");
+        return;
+      }
+      if (result.blob.size > 3.5 * 1024 * 1024) {
+        setAttachError("Voice note is too long (max ~1.5 min).");
         return;
       }
 
@@ -262,18 +261,21 @@ export function ChatInput({
         const reader = new FileReader();
         reader.onload = () => resolve(String(reader.result || ""));
         reader.onerror = reject;
-        reader.readAsDataURL(blob);
+        reader.readAsDataURL(result.blob);
       });
       const base64 = dataUrl.split(",")[1] || "";
       if (!base64) return;
+
+      const durationLabel = formatDuration(Math.max(result.durationSeconds, fallbackDuration || 1));
       onSendMessage(undefined, {
         name: `Voice note (${durationLabel})`,
-        mimeType: actualMime.split(";")[0] || "audio/webm",
+        mimeType: "audio/wav",
         dataBase64: base64,
         previewUrl: dataUrl,
       });
-    };
-    rec.stop();
+    } catch {
+      setAttachError("Could not save voice note. Please try again.");
+    }
   };
 
   const handleFilePicked = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -347,6 +349,11 @@ export function ChatInput({
     }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
+      if (editingMessage?.id && onSubmitEdit) {
+        const trimmed = input.trim();
+        if (trimmed) onSubmitEdit(editingMessage.id, trimmed);
+        return;
+      }
       onSendMessage();
     }
   };
@@ -357,10 +364,34 @@ export function ChatInput({
   };
 
   return (
-    <footer className={`shrink-0 ${theme.barBg} border-t border-white/10 z-20 transition-colors duration-500 pb-[env(safe-area-inset-bottom)]`}>
+    <footer
+      style={{ paddingBottom: "max(0.25rem, env(safe-area-inset-bottom))" }}
+      className={`shrink-0 ${theme.barBg} border-t border-white/10 z-20 transition-colors duration-500`}
+    >
       <div className="max-w-3xl mx-auto w-full">
+        {/* WhatsApp-Style Editing Message Banner */}
+        {editingMessage && (
+          <div className="mx-3 mt-2 px-3 py-2 rounded-xl bg-emerald-950/60 border border-emerald-500/35 flex items-center justify-between">
+            <div className="border-l-2 border-emerald-400 pl-2.5 overflow-hidden">
+              <p className="text-[11px] font-semibold text-emerald-300 flex items-center gap-1.5">
+                <Pencil className="w-3 h-3" />
+                Editing message
+              </p>
+              <p className="text-xs text-zinc-300 truncate max-w-md">{editingMessage.content}</p>
+            </div>
+            <button
+              type="button"
+              onClick={onCancelEdit}
+              className="p-1 text-zinc-400 hover:text-white rounded-full"
+              title="Cancel edit"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
         {/* Replying-To Card Preview */}
-        {replyingTo && (
+        {!editingMessage && replyingTo && (
           <div className="mx-3 mt-2 px-3 py-2 rounded-xl bg-[#242424] border border-white/10 flex items-center justify-between">
             <div className="border-l-2 border-emerald-400 pl-2.5 overflow-hidden">
               <p className="text-[11px] font-semibold text-emerald-400">
@@ -516,6 +547,12 @@ export function ChatInput({
               finishAndSendRecording();
               return;
             }
+            if (editingMessage?.id && onSubmitEdit) {
+              const trimmed = input.trim();
+              if (!trimmed) return;
+              onSubmitEdit(editingMessage.id, trimmed);
+              return;
+            }
             if (!input.trim() && !attachment) return;
             const currentAttach = attachment;
             setAttachment(null);
@@ -524,13 +561,24 @@ export function ChatInput({
           className="p-3 sm:px-4 sm:py-3.5"
         >
           {isRecording ? (
-            <div className="flex items-center justify-between gap-2 rounded-3xl px-4 py-2.5 border border-red-500/40 bg-red-950/25">
-              <div className="flex items-center gap-2.5 min-w-0">
+            <div className="flex items-center justify-between gap-2.5 rounded-3xl px-3.5 py-2.5 border border-emerald-500/40 bg-[#142329]">
+              <div className="flex items-center gap-2 shrink-0">
                 <span className="w-2.5 h-2.5 rounded-full bg-red-500 animate-pulse shrink-0" />
-                <span className="text-xs font-mono font-semibold text-red-200">
+                <span className="text-xs font-mono font-semibold text-white">
                   {formatDuration(recordSeconds)}
                 </span>
-                <span className="text-xs text-zinc-300 truncate">Recording voice note...</span>
+              </div>
+              {/* WhatsApp-style Live Audio Waveform Meter */}
+              <div className="flex-1 flex items-center justify-center gap-[3px] h-7 overflow-hidden px-1">
+                {waveBars.map((lvl, idx) => (
+                  <span
+                    key={idx}
+                    style={{ height: `${Math.round(Math.max(18, lvl * 100))}%` }}
+                    className={`w-[3px] rounded-full transition-all duration-75 ${
+                      micActive ? "bg-emerald-400" : "bg-zinc-500"
+                    }`}
+                  />
+                ))}
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
                 <button
@@ -556,6 +604,8 @@ export function ChatInput({
             className={`flex items-end gap-2 rounded-3xl px-3 py-2 border transition-colors ${
               isLocked
                 ? "bg-red-950/25 border-red-500/40"
+                : editingMessage
+                ? "bg-emerald-950/30 border-emerald-500/50"
                 : theme.inputBg
             }`}
           >
@@ -585,52 +635,62 @@ export function ChatInput({
               }}
               onKeyDown={handleKeyDown}
               placeholder={
-                isLocked
+                editingMessage
+                  ? "Edit your message..."
+                  : isLocked
                   ? "Type an apology ('I'm sorry nah')..."
                   : "Message Bestie AI..."
               }
               className="flex-1 text-base sm:text-sm leading-5 bg-transparent text-zinc-100 placeholder-zinc-500 py-2 focus:outline-none resize-none max-h-36 overflow-y-auto"
             />
 
-            {/* Media Attachment Button */}
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/*,video/*,.pdf,.txt,.md,.csv,.json"
-              onChange={handleFilePicked}
-              className="hidden"
-            />
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="p-2 rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/5 transition-colors shrink-0"
-              title="Attach Photo, Video, or Document"
-            >
-              <Paperclip className="w-4 h-4" />
-            </button>
+            {!editingMessage && (
+              <>
+                {/* Media Attachment Button */}
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/*,video/*,.pdf,.txt,.md,.csv,.json"
+                  onChange={handleFilePicked}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="p-2 rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/5 transition-colors shrink-0"
+                  title="Attach Photo, Video, or Document"
+                >
+                  <Paperclip className="w-4 h-4" />
+                </button>
 
-            {/* Voice Note Button */}
-            <button
-              type="button"
-              onClick={startRecording}
-              className="p-2 rounded-full text-zinc-400 hover:text-emerald-400 hover:bg-white/5 transition-colors shrink-0"
-              title="Record Voice Note"
-            >
-              <Mic className="w-4 h-4" />
-            </button>
+                {/* Voice Note Button */}
+                <button
+                  type="button"
+                  onClick={startRecording}
+                  className="p-2 rounded-full text-zinc-400 hover:text-emerald-400 hover:bg-white/5 transition-colors shrink-0"
+                  title="Record Voice Note"
+                >
+                  <Mic className="w-4 h-4" />
+                </button>
+              </>
+            )}
 
-            {/* Send Button */}
+            {/* Send / Save Edit Button */}
             <button
               type="submit"
-              disabled={!input.trim() && !attachment}
+              disabled={loading || (!input.trim() && !attachment)}
               className={`p-2 rounded-full text-white font-medium transition-all disabled:opacity-30 disabled:scale-100 active:scale-90 shrink-0 ${
-                isLocked
+                editingMessage
+                  ? "bg-emerald-500 hover:bg-emerald-400 text-white"
+                  : isLocked
                   ? "bg-red-600 hover:bg-red-500"
                   : "bg-white text-black hover:bg-zinc-200 disabled:bg-zinc-600 disabled:text-zinc-300"
               }`}
-              title={isLocked ? "Send Apology" : "Send Message"}
+              title={editingMessage ? "Save Edit" : isLocked ? "Send Apology" : "Send Message"}
             >
-              {isLocked ? (
+              {editingMessage ? (
+                <Check className="w-4 h-4 text-white" />
+              ) : isLocked ? (
                 <HeartHandshake className="w-4 h-4 text-white" />
               ) : (
                 <Send className="w-4 h-4 text-black" />

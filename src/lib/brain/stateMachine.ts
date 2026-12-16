@@ -11,6 +11,136 @@ import { MiddlewareEvaluation } from "./sentiment";
  * - Fluid Flag Calibration (RED → ORANGE → YELLOW → GREEN)
  */
 
+export const MAX_DAILY_FRIENDSHIP_XP = 12;
+
+export function getUtcDateKey(date: Date = new Date()): string {
+  return date.toISOString().slice(0, 10);
+}
+
+/**
+ * Caps positive friendship score gains per UTC day so reaching "Bestie" (81+)
+ * takes ~5–7 real days of genuine connection rather than one afternoon.
+ * Negative deltas (offenses/decay) are never capped.
+ */
+export function applyDailyXpCap(params: {
+  currentScore: number;
+  rawDelta: number;
+  dailyXpGain?: number | null;
+  dailyXpDate?: string | null;
+  now?: Date;
+}): {
+  nextScore: number;
+  nextTier: string;
+  nextDailyXpGain: number;
+  nextDailyXpDate: string;
+} {
+  const now = params.now || new Date();
+  const todayKey = getUtcDateKey(now);
+  const usedToday = params.dailyXpDate === todayKey ? Math.max(0, params.dailyXpGain || 0) : 0;
+
+  let appliedDelta = params.rawDelta;
+  let nextDailyXpGain = usedToday;
+
+  if (appliedDelta > 0) {
+    const remaining = Math.max(0, MAX_DAILY_FRIENDSHIP_XP - usedToday);
+    appliedDelta = Math.min(appliedDelta, remaining);
+    nextDailyXpGain = usedToday + appliedDelta;
+  }
+
+  const nextScore = Math.max(0, Math.min(100, params.currentScore + appliedDelta));
+  return {
+    nextScore,
+    nextTier: calculateTier(nextScore),
+    nextDailyXpGain,
+    nextDailyXpDate: todayKey,
+  };
+}
+
+export interface InactivityDecayResult {
+  shouldTrigger: boolean;
+  severity: "NONE" | "TEASE" | "ANNOYED" | "HURT";
+  hoursAway: number;
+  scoreDrop: number;
+  nextScore: number;
+  previousTier: string;
+  nextTier: string;
+  revokedBestie: boolean;
+  droppedTier: boolean;
+  nextMood: Mood;
+}
+
+/**
+ * Balanced inactivity decay curve:
+ * - 10–24h away: playful tease, 0 score drop.
+ * - 24–48h away: annoyed callout, -5 score drop.
+ * - 48h+ away: hurt/angry callout, -12 score drop (can revoke Bestie → Close Friend).
+ */
+export function computeInactivityDecay(params: {
+  currentScore: number;
+  currentTier: string;
+  currentMood: Mood;
+  lastUserMessageAt: Date | null;
+  lastDecayAppliedAt?: Date | null;
+  now?: Date;
+}): InactivityDecayResult {
+  const now = params.now || new Date();
+  const base: InactivityDecayResult = {
+    shouldTrigger: false,
+    severity: "NONE",
+    hoursAway: 0,
+    scoreDrop: 0,
+    nextScore: params.currentScore,
+    previousTier: params.currentTier,
+    nextTier: params.currentTier,
+    revokedBestie: false,
+    droppedTier: false,
+    nextMood: params.currentMood,
+  };
+
+  if (!params.lastUserMessageAt) return base;
+  const hoursAway = (now.getTime() - new Date(params.lastUserMessageAt).getTime()) / (1000 * 60 * 60);
+  if (hoursAway < 10) return base;
+
+  // Never apply inactivity decay/callout more than once every 18 hours
+  if (params.lastDecayAppliedAt) {
+    const hoursSinceLastDecay =
+      (now.getTime() - new Date(params.lastDecayAppliedAt).getTime()) / (1000 * 60 * 60);
+    if (hoursSinceLastDecay < 18) return base;
+  }
+
+  let severity: "TEASE" | "ANNOYED" | "HURT" = "TEASE";
+  let scoreDrop = 0;
+  let nextMood = params.currentMood;
+
+  if (hoursAway >= 48) {
+    severity = "HURT";
+    scoreDrop = 12;
+    nextMood = params.currentMood === Mood.ANGRY ? Mood.ANGRY : Mood.ANNOYED;
+  } else if (hoursAway >= 24) {
+    severity = "ANNOYED";
+    scoreDrop = 5;
+    nextMood = params.currentMood === Mood.ANGRY ? Mood.ANGRY : Mood.ANNOYED;
+  }
+
+  const nextScore = Math.max(0, params.currentScore - scoreDrop);
+  const nextTier = calculateTier(nextScore);
+  const droppedTier = nextTier !== params.currentTier && nextScore < params.currentScore;
+  const revokedBestie = params.currentTier === "Bestie" && nextTier !== "Bestie";
+
+  return {
+    shouldTrigger: true,
+    severity,
+    hoursAway: Math.round(hoursAway),
+    scoreDrop,
+    nextScore,
+    previousTier: params.currentTier,
+    nextTier,
+    revokedBestie,
+    droppedTier,
+    nextMood,
+  };
+}
+
 export function calculateTier(score: number): string {
   if (score <= 20) return "Stranger";
   if (score <= 40) return "Acquaintance";

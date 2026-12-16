@@ -50,6 +50,17 @@ function scrollModalInputIntoView(e: React.FocusEvent<HTMLInputElement>) {
   }, 180);
 }
 
+function urlBase64ToUint8Array(base64String: string): Uint8Array {
+  const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+  const rawData = window.atob(base64);
+  const outputArray = new Uint8Array(rawData.length);
+  for (let i = 0; i < rawData.length; ++i) {
+    outputArray[i] = rawData.charCodeAt(i);
+  }
+  return outputArray;
+}
+
 export default function BestieChatPage() {
   const [messages, setMessages] = useState<MessageItem[]>([]);
   const [storedHistory, setStoredHistory] = useState<MessageItem[]>([]);
@@ -102,9 +113,16 @@ export default function BestieChatPage() {
   const [savingProfile, setSavingProfile] = useState(false);
   const pendingAttachmentRef = useRef<PendingAttachment | null>(null);
 
-  // Replying state (swipe/quote)
+  // Replying & Editing state
   const [replyingTo, setReplyingTo] = useState<MessageItem | null>(null);
+  const [editingMessage, setEditingMessage] = useState<MessageItem | null>(null);
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
+
+  // PWA Add-to-Home-Screen & Push Notifications state
+  const [showInstallModal, setShowInstallModal] = useState(false);
+  const [isIosDevice, setIsIosDevice] = useState(false);
+  const [pushEnabled, setPushEnabled] = useState(false);
+  const deferredInstallPromptRef = useRef<any>(null);
 
   // Multi-message outgoing queue for rapid-fire typing
   const outgoingQueueRef = useRef<
@@ -213,7 +231,8 @@ export default function BestieChatPage() {
         setIsLocked(data.is_locked);
       }
 
-      // If previous chat ended with goodnight/bye, AI greets user first on return
+      // If previous chat ended with goodnight/bye, AI greets user first on return;
+      // otherwise check for 10h+ absence callout & friendship decay
       if (data.should_return_greeting && data.persona?.id) {
         fetch("/api/proactive", {
           method: "POST",
@@ -224,6 +243,26 @@ export default function BestieChatPage() {
           .then((greet) => {
             if (greet?.initiated && greet?.message) {
               setMessages((prev) => [...prev, greet.message]);
+              lastActivityTimeRef.current = Date.now();
+            }
+          })
+          .catch(() => {});
+      } else if (data.persona?.id && data.user?.onboardedPersonaChoice !== false) {
+        fetch("/api/proactive", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ personaId: data.persona.id, trigger: "ABSENCE_CALLOUT" }),
+        })
+          .then((r) => r.json())
+          .then((callout) => {
+            if (callout?.relationship) {
+              setTier(callout.relationship.tier || "Acquaintance");
+              setMood(callout.relationship.current_mood || "NEUTRAL");
+            }
+            if (callout?.initiated && callout?.message) {
+              setMessages((prev) =>
+                prev.some((m) => m.id === callout.message.id) ? prev : [...prev, callout.message]
+              );
               lastActivityTimeRef.current = Date.now();
             }
           })
@@ -253,6 +292,26 @@ export default function BestieChatPage() {
         if (!Number.isNaN(parsedDim)) setWallpaperDim(Math.max(0, Math.min(88, parsedDim)));
       }
     } catch {}
+
+    // Detect iOS & register PWA install prompt + Service Worker for Web Push
+    if (typeof window !== "undefined") {
+      setIsIosDevice(/iPad|iPhone|iPod/.test(navigator.userAgent));
+      const handleBeforeInstall = (ev: Event) => {
+        ev.preventDefault();
+        deferredInstallPromptRef.current = ev;
+      };
+      window.addEventListener("beforeinstallprompt", handleBeforeInstall);
+
+      if ("serviceWorker" in navigator) {
+        navigator.serviceWorker
+          .register("/sw.js")
+          .then((reg) => reg.pushManager?.getSubscription())
+          .then((sub) => {
+            if (sub) setPushEnabled(true);
+          })
+          .catch(() => {});
+      }
+    }
 
     // Track iOS/Android visualViewport so the chat shrinks cleanly above the keyboard with zero gap
     const vv = typeof window !== "undefined" ? window.visualViewport : null;
@@ -687,7 +746,8 @@ export default function BestieChatPage() {
         setIsLocked(data.is_locked);
       }
 
-      // If previous chat ended with goodnight/bye, AI greets user first on return
+      // If previous chat ended with goodnight/bye, AI greets user first on return;
+      // otherwise check for 10h+ absence callout & friendship decay
       if (data.should_return_greeting && data.persona?.id) {
         fetch("/api/proactive", {
           method: "POST",
@@ -698,6 +758,26 @@ export default function BestieChatPage() {
           .then((greet) => {
             if (greet?.initiated && greet?.message) {
               setMessages((prev) => [...prev, greet.message]);
+              lastActivityTimeRef.current = Date.now();
+            }
+          })
+          .catch(() => {});
+      } else if (data.persona?.id && data.user?.onboardedPersonaChoice !== false) {
+        fetch("/api/proactive", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ personaId: data.persona.id, trigger: "ABSENCE_CALLOUT" }),
+        })
+          .then((r) => r.json())
+          .then((callout) => {
+            if (callout?.relationship) {
+              setTier(callout.relationship.tier || "Acquaintance");
+              setMood(callout.relationship.current_mood || "NEUTRAL");
+            }
+            if (callout?.initiated && callout?.message) {
+              setMessages((prev) =>
+                prev.some((m) => m.id === callout.message.id) ? prev : [...prev, callout.message]
+              );
               lastActivityTimeRef.current = Date.now();
             }
           })
@@ -846,6 +926,23 @@ export default function BestieChatPage() {
       replyTo: replySnapshot,
     });
     scheduleQueueFlush(Boolean(attachment));
+
+    // After onboarding + 3 sent messages, prompt user to Add Bestie AI to Home Screen (if not already installed)
+    if (!showOnboardingModal && typeof window !== "undefined") {
+      try {
+        const isStandalone =
+          window.matchMedia("(display-mode: standalone)").matches ||
+          Boolean((navigator as unknown as { standalone?: boolean }).standalone);
+        const alreadyDismissed = localStorage.getItem("bestie_install_dismissed") === "1";
+        if (!isStandalone && !alreadyDismissed) {
+          const nextCount = Number(localStorage.getItem("bestie_sent_count") || "0") + 1;
+          localStorage.setItem("bestie_sent_count", String(nextCount));
+          if (nextCount === 3) {
+            setTimeout(() => setShowInstallModal(true), 1400);
+          }
+        }
+      } catch {}
+    }
   };
 
   const handleSendSticker = (stickerKey: string) => {
@@ -1055,6 +1152,61 @@ export default function BestieChatPage() {
             setToast("Wallpaper reset.");
           }}
           memoriesCount={memories.length}
+          pushEnabled={pushEnabled}
+          onTogglePush={async () => {
+            if (typeof window === "undefined" || !("serviceWorker" in navigator) || !("PushManager" in window)) {
+              setToast(
+                isIosDevice
+                  ? "Add Bestie AI to your Home Screen first to enable iPhone alerts!"
+                  : "Push notifications aren't supported in this browser."
+              );
+              return;
+            }
+            try {
+              const reg = await navigator.serviceWorker.ready;
+              if (pushEnabled) {
+                const sub = await reg.pushManager.getSubscription();
+                if (sub) {
+                  await fetch("/api/push/subscribe", {
+                    method: "DELETE",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ endpoint: sub.endpoint }),
+                  });
+                  await sub.unsubscribe();
+                }
+                setPushEnabled(false);
+                setToast("Check-in notifications turned off.");
+                return;
+              }
+
+              const keyRes = await fetch("/api/push/subscribe");
+              const keyJson = await keyRes.json();
+              if (!keyJson?.configured || !keyJson?.publicKey) {
+                setToast("Push notifications are almost ready — add VAPID keys in Vercel.");
+                return;
+              }
+              const perm = await Notification.requestPermission();
+              if (perm !== "granted") {
+                setToast("Please allow notifications in your browser settings.");
+                return;
+              }
+              const sub = await reg.pushManager.subscribe({
+                userVisibleOnly: true,
+                applicationServerKey: urlBase64ToUint8Array(keyJson.publicKey) as unknown as BufferSource,
+              });
+              const saveRes = await fetch("/api/push/subscribe", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(sub.toJSON()),
+              });
+              if (saveRes.ok) {
+                setPushEnabled(true);
+                setToast("Check-in alerts enabled! Bestie will ping you if you go quiet ✨");
+              }
+            } catch {
+              setToast("Could not enable notifications on this device.");
+            }
+          }}
         />
 
         {/* Sector 4 Component 2: MessageList */}
@@ -1072,7 +1224,18 @@ export default function BestieChatPage() {
           hasMoreMessages={hasMoreMessages}
           loadingOlder={loadingOlder}
           onLoadOlderMessages={handleLoadOlderMessages}
-          onEditMessage={handleEditMessage}
+          onStartEdit={(msg) => {
+            setReplyingTo(null);
+            setEditingMessage(msg);
+            setInput(msg.content);
+            setTimeout(() => {
+              if (inputRef.current) {
+                inputRef.current.focus();
+                inputRef.current.style.height = "auto";
+                inputRef.current.style.height = `${Math.min(inputRef.current.scrollHeight, 144)}px`;
+              }
+            }, 40);
+          }}
           onReactMessage={handleReactMessage}
           onFeedbackReply={handleFeedbackReply}
           feedbackMap={feedbackMap}
@@ -1104,6 +1267,23 @@ export default function BestieChatPage() {
           loading={loading}
           replyingTo={replyingTo}
           onCancelReply={() => setReplyingTo(null)}
+          editingMessage={editingMessage}
+          onCancelEdit={() => {
+            setEditingMessage(null);
+            setInput("");
+          }}
+          onSubmitEdit={async (messageId, newContent) => {
+            setEditingMessage(null);
+            setInput("");
+            setLoading(true);
+            setIsTyping(true);
+            try {
+              await handleEditMessage(messageId, newContent);
+            } finally {
+              setIsTyping(false);
+              setLoading(false);
+            }
+          }}
           onSendMessage={handleSendMessage}
           onSendSticker={handleSendSticker}
           themeId={themeId}
@@ -1631,6 +1811,66 @@ export default function BestieChatPage() {
               className="w-full py-3 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-sm font-bold text-white shadow-lg disabled:opacity-50"
             >
               {savingProfile ? "Starting..." : `Start Chatting with ${onboardingAiName.trim() || onboardingPersonaId}`}
+            </button>
+          </div>
+        </div>
+      )}
+      {/* 3-Message Add to Home Screen Prompt */}
+      {showInstallModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
+          <div className="w-full max-w-sm bg-[#111b21] border border-emerald-500/35 rounded-3xl p-5 shadow-2xl space-y-4 text-center">
+            <img
+              src="/icons/icon-192.png"
+              alt="Bestie AI App Icon"
+              className="w-16 h-16 rounded-2xl mx-auto shadow-lg border border-white/15"
+            />
+            <div className="space-y-1">
+              <h3 className="text-base font-bold text-white">Add Bestie AI to your Home Screen</h3>
+              <p className="text-xs text-zinc-400 leading-relaxed">
+                Open Bestie AI full-screen like WhatsApp and get real check-in notifications when you go quiet.
+              </p>
+            </div>
+
+            {isIosDevice ? (
+              <div className="text-left text-xs text-zinc-200 bg-black/30 border border-white/10 rounded-2xl p-3.5 space-y-2">
+                <p>1. Tap the <strong className="text-emerald-300">Share</strong> button at the bottom of Safari/Chrome.</p>
+                <p>2. Scroll down and tap <strong className="text-emerald-300">Add to Home Screen</strong>.</p>
+              </div>
+            ) : deferredInstallPromptRef.current ? (
+              <button
+                type="button"
+                onClick={async () => {
+                  const promptEvt = deferredInstallPromptRef.current;
+                  deferredInstallPromptRef.current = null;
+                  setShowInstallModal(false);
+                  try {
+                    localStorage.setItem("bestie_install_dismissed", "1");
+                    await promptEvt.prompt();
+                  } catch {}
+                }}
+                className="w-full py-2.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-sm font-bold text-white shadow-lg"
+              >
+                Install Bestie AI App
+              </button>
+            ) : (
+              <div className="text-left text-xs text-zinc-200 bg-black/30 border border-white/10 rounded-2xl p-3.5">
+                Open your browser menu (<strong className="text-emerald-300">⋮</strong>) and tap{" "}
+                <strong className="text-emerald-300">Add to Home Screen</strong> or{" "}
+                <strong className="text-emerald-300">Install App</strong>.
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowInstallModal(false);
+                try {
+                  localStorage.setItem("bestie_install_dismissed", "1");
+                } catch {}
+              }}
+              className="w-full py-2 rounded-xl text-xs font-medium text-zinc-400 hover:text-white"
+            >
+              Maybe later
             </button>
           </div>
         </div>
