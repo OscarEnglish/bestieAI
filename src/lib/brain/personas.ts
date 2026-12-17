@@ -57,6 +57,7 @@ export interface BrainPersonaContext {
   user_style_summary?: string | null;
   evolved_persona?: string | null;
   conversation_summary?: string | null;
+  multimodal_context?: string | null;
   collectiveUpgrades?: Array<{
     version: number;
     title: string;
@@ -276,6 +277,7 @@ ${context.conversation_summary}
 - Use this summary seamlessly so you remember earlier topics, ideas, plans, and decisions from THIS conversation when the user follows up. Never mention "my summary" or sound robotic about it.`
     : ""
 }
+${context.multimodal_context ? `\n${context.multimodal_context}` : ""}
 
 ### ACTIVE DYNAMIC BOUNDARIES
 ${
@@ -411,6 +413,7 @@ export async function generatePersonaResponse(params: {
   rejectionReason?: "LOCKED_OUT_NORMAL_CHAT" | "INSINCERE_APOLOGY";
   attachment?: ChatAttachment | null;
   attachments?: ChatAttachment[] | null;
+  referencedImages?: ChatAttachment[] | null;
   voiceAnalysis?: VoiceAnalysisResult | null;
   visionAnalysis?: VisionAnalysisResult | null;
 }): Promise<string> {
@@ -423,6 +426,7 @@ export async function generatePersonaResponse(params: {
     rejectionReason,
     attachment,
     attachments,
+    referencedImages,
     voiceAnalysis,
     visionAnalysis,
   } = params;
@@ -451,8 +455,11 @@ export async function generatePersonaResponse(params: {
     ...(attachment ? [attachment] : []),
   ].filter(Boolean);
   const imageAttachments = allAttachments.filter((a) => a.mimeType?.startsWith("image/") && a.dataBase64);
+  const priorRefImages = (Array.isArray(referencedImages) ? referencedImages : []).filter(
+    (a) => a.mimeType?.startsWith("image/") && a.dataBase64
+  );
   const primaryAttachment = allAttachments[0] || null;
-  const hasAnyAttachment = allAttachments.length > 0;
+  const hasAnyAttachment = allAttachments.length > 0 || priorRefImages.length > 0;
   const useSearch = !hasAnyAttachment && needsLiveWebSearch(message);
 
   const userParts: any[] = [];
@@ -493,6 +500,21 @@ export async function generatePersonaResponse(params: {
         },
       });
     }
+    // Scenario A (Image -> Voice): attach referenced earlier image(s) from this conversation alongside the voice note
+    if (priorRefImages.length > 0) {
+      priorRefImages.forEach((img, idx) => {
+        const cleanMime = img.mimeType.split(";")[0].trim() || img.mimeType;
+        userParts.push({
+          text: `[Referenced Earlier Image ${idx + 1} from this conversation: ${img.name}]`,
+        });
+        userParts.push({
+          inlineData: {
+            mimeType: cleanMime,
+            data: img.dataBase64!,
+          },
+        });
+      });
+    }
   } else {
     userParts.push({ text: message });
     if (primaryAttachment?.dataBase64 && primaryAttachment.mimeType) {
@@ -502,6 +524,20 @@ export async function generatePersonaResponse(params: {
           mimeType: cleanMime,
           data: primaryAttachment.dataBase64,
         },
+      });
+    }
+    if (priorRefImages.length > 0) {
+      priorRefImages.forEach((img, idx) => {
+        const cleanMime = img.mimeType.split(";")[0].trim() || img.mimeType;
+        userParts.push({
+          text: `[Referenced Earlier Image ${idx + 1} from this conversation: ${img.name}]`,
+        });
+        userParts.push({
+          inlineData: {
+            mimeType: cleanMime,
+            data: img.dataBase64!,
+          },
+        });
       });
     }
   }
@@ -596,8 +632,9 @@ export async function* generatePersonaResponseStream(params: {
   evaluation: MiddlewareEvaluation;
   isLockedOut: boolean;
   rejectionReason?: "LOCKED_OUT_NORMAL_CHAT" | "INSINCERE_APOLOGY";
+  referencedImages?: ChatAttachment[] | null;
 }): AsyncGenerator<string, void, unknown> {
-  const { message, history, context, evaluation, isLockedOut, rejectionReason } = params;
+  const { message, history, context, evaluation, isLockedOut, rejectionReason, referencedImages } = params;
 
   const clients = getGenAIClients();
   if (clients.length === 0) {
@@ -621,7 +658,26 @@ export async function* generatePersonaResponseStream(params: {
     : baseSystemPrompt;
 
   const chatHistoryFormatted = normalizeGeminiHistory(history.slice(-24));
-  const useSearch = needsLiveWebSearch(message);
+  const priorRefImages = (Array.isArray(referencedImages) ? referencedImages : []).filter(
+    (a) => a.mimeType?.startsWith("image/") && a.dataBase64
+  );
+  const useSearch = priorRefImages.length === 0 && needsLiveWebSearch(message);
+
+  const streamUserParts: any[] = [{ text: message }];
+  if (priorRefImages.length > 0) {
+    priorRefImages.forEach((img, idx) => {
+      const cleanMime = img.mimeType.split(";")[0].trim() || img.mimeType;
+      streamUserParts.push({
+        text: `[Referenced Earlier Image ${idx + 1} from this conversation: ${img.name}]`,
+      });
+      streamUserParts.push({
+        inlineData: {
+          mimeType: cleanMime,
+          data: img.dataBase64!,
+        },
+      });
+    });
+  }
 
   let sawQuotaError = false;
   let retryDelayMs: number | null = null;
@@ -634,14 +690,14 @@ export async function* generatePersonaResponseStream(params: {
           systemInstruction: systemPrompt,
           temperature: useSearch ? 0.7 : 1.0,
           ...(useSearch ? { tools: [{ googleSearch: {} }] } : {}),
-          ...(!useSearch ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
+          ...(!useSearch && priorRefImages.length === 0 ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
         };
 
         const stream = await ai.models.generateContentStream({
           model,
           contents: [
             ...chatHistoryFormatted,
-            { role: "user", parts: [{ text: message }] },
+            { role: "user", parts: streamUserParts },
           ],
           config: configObj,
         });

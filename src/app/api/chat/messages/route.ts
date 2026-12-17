@@ -72,21 +72,37 @@ export async function DELETE(req: NextRequest) {
       return NextResponse.json({ error: "Message id is required" }, { status: 400 });
     }
 
-    const updated = await prisma.message.updateMany({
+    const existing = await prisma.message.findFirst({
       where: {
         id: messageId,
         userId: authUser.id,
       },
+      select: { id: true, content: true },
+    });
+
+    if (!existing) {
+      return NextResponse.json({ error: "Message not found" }, { status: 404 });
+    }
+
+    // Strip any hidden [[VISUAL_CONTEXT:...]] marker so deleted attachments can NEVER be recalled or fabricated
+    const sanitizedContent = existing.content
+      .replace(/\n?\[\[VISUAL_CONTEXT:[\s\S]*?\]\]/g, "")
+      .trim();
+    const nextContent = sanitizedContent.includes("[Attachment deleted by user]")
+      ? sanitizedContent
+      : sanitizedContent
+      ? `${sanitizedContent} [Attachment deleted by user]`
+      : "[Attachment deleted by user]";
+
+    await prisma.message.update({
+      where: { id: existing.id },
       data: {
+        content: nextContent,
         attachmentPreview: null,
         attachmentName: null,
         attachmentType: null,
       },
     });
-
-    if (updated.count === 0) {
-      return NextResponse.json({ error: "Message not found" }, { status: 404 });
-    }
 
     return NextResponse.json({ deletedAttachment: true, id: messageId });
   } catch (error: any) {

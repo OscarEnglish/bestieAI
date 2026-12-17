@@ -41,6 +41,7 @@ import {
   appendVisualContextMarker,
   VisionAnalysisResult,
 } from "./visionAnalysis";
+import { resolveMultimodalContext } from "./multimodalContext";
 import {
   generateMultiMessageResponses,
   generatePersonaResponse,
@@ -66,6 +67,7 @@ export * from "./characterProfiles";
 export * from "./intellectualEngine";
 export * from "./voiceAnalysis";
 export * from "./visionAnalysis";
+export * from "./multimodalContext";
 export * from "./personas";
 export * from "./autonomy";
 export * from "./worldFeed";
@@ -117,6 +119,11 @@ export interface ProcessUserTurnResult {
     analyzedActualImages: boolean;
     imageCount: number;
     rejectedAttachments?: Array<{ name: string; reason: string }>;
+  } | null;
+  multimodalContext?: {
+    referencedImageCount: number;
+    accessibleAttachmentCount: number;
+    hasUnavailableReference: boolean;
   } | null;
   cooldown_reason?: string | null;
   timings?: Record<string, number>;
@@ -625,13 +632,33 @@ export async function processUserTurn({
     }));
 
   // Retrieve ONLY relevant long-term memories for this turn (strictly user-isolated)
-  const relevantMemories = await retrieveRelevantMemories({
-    userId: user.id,
-    currentMessage: combinedText,
-    recentHistory,
-    conversationId: conversation.id,
-    maxResults: 6,
-  });
+  // and resolve attachment-aware multimodal context strictly for THIS (userId, conversationId)
+  const currentModality: "text" | "voice" | "image" | "other" =
+    validatedImages.length > 0
+      ? "image"
+      : nonImageAttachment?.mimeType?.startsWith("audio/")
+      ? "voice"
+      : nonImageAttachment
+      ? "other"
+      : "text";
+
+  const [relevantMemories, multimodalContext] = await Promise.all([
+    retrieveRelevantMemories({
+      userId: user.id,
+      currentMessage: combinedText,
+      recentHistory,
+      conversationId: conversation.id,
+      maxResults: 6,
+    }),
+    resolveMultimodalContext({
+      userId: user.id,
+      conversationId: conversation.id,
+      currentText: combinedText,
+      currentModality,
+      replyToId: rawInputList[0]?.replyToId || null,
+      hasFreshImagesInCurrentTurn: validatedImages.length > 0,
+    }),
+  ]);
 
   // 8. Construct BrainPersonaContext for Response Generation
   const brainContext: BrainPersonaContext = {
@@ -666,6 +693,7 @@ export async function processUserTurn({
     })),
     evolved_persona: relationship.evolved_persona,
     conversation_summary: conversation.summary || null,
+    multimodal_context: multimodalContext.contextBlock || null,
     persona_nickname: relationship.persona_nickname,
     user_nickname: relationship.user_nickname || user.username || user.name,
     user_style_summary: user.styleSummary,
@@ -680,7 +708,12 @@ export async function processUserTurn({
   }));
 
   const tReplyStart = performance.now();
-  const assistantRepliesGenerated = hasAnyAttachment
+  const useSingleMultimodalPath =
+    hasAnyAttachment ||
+    multimodalContext.referencedImages.length > 0 ||
+    multimodalContext.hasUnavailableReference;
+
+  const assistantRepliesGenerated = useSingleMultimodalPath
     ? [
         {
           replyToId: userMessageItems[0]?.id || null,
@@ -693,6 +726,10 @@ export async function processUserTurn({
             rejectionReason: stateResult.rejectionReason,
             attachment: nonImageAttachment,
             attachments: validatedImages.length > 0 ? validatedImages : null,
+            referencedImages:
+              multimodalContext.referencedImages.length > 0
+                ? multimodalContext.referencedImages
+                : null,
             voiceAnalysis,
             visionAnalysis,
           }),
@@ -853,6 +890,11 @@ export async function processUserTurn({
             rejectedImageAttachments.length > 0 ? rejectedImageAttachments : undefined,
         }
       : null,
+    multimodalContext: {
+      referencedImageCount: multimodalContext.referencedImages.length,
+      accessibleAttachmentCount: multimodalContext.accessibleAttachmentCount,
+      hasUnavailableReference: multimodalContext.hasUnavailableReference,
+    },
     cooldown_reason: evaluation.cooldown_reason || null,
     timings,
     relationship: {
@@ -993,14 +1035,24 @@ export async function prepareStreamingTurn(params: {
     now,
   });
 
-  // Retrieve ONLY relevant long-term memories for this streaming turn
-  const relevantMemories = await retrieveRelevantMemories({
-    userId: user.id,
-    currentMessage: params.message,
-    recentHistory,
-    conversationId: conversation.id,
-    maxResults: 6,
-  });
+  // Retrieve ONLY relevant long-term memories + attachment-aware multimodal context for this streaming turn
+  const [relevantMemories, multimodalContext] = await Promise.all([
+    retrieveRelevantMemories({
+      userId: user.id,
+      currentMessage: params.message,
+      recentHistory,
+      conversationId: conversation.id,
+      maxResults: 6,
+    }),
+    resolveMultimodalContext({
+      userId: user.id,
+      conversationId: conversation.id,
+      currentText: params.message,
+      currentModality: "text",
+      replyToId: params.replyToId || null,
+      hasFreshImagesInCurrentTurn: false,
+    }),
+  ]);
 
   const brainContext: BrainPersonaContext = {
     id: persona.id,
@@ -1034,6 +1086,7 @@ export async function prepareStreamingTurn(params: {
     })),
     evolved_persona: relationship.evolved_persona,
     conversation_summary: conversation.summary || null,
+    multimodal_context: multimodalContext.contextBlock || null,
     persona_nickname: relationship.persona_nickname,
     user_nickname: relationship.user_nickname || user.username || user.name,
     user_style_summary: user.styleSummary,
@@ -1047,6 +1100,10 @@ export async function prepareStreamingTurn(params: {
     evaluation,
     isLockedOut: stateResult.isLocked,
     rejectionReason: stateResult.rejectionReason,
+    referencedImages:
+      multimodalContext.referencedImages.length > 0
+        ? multimodalContext.referencedImages
+        : null,
   });
 
   return {
