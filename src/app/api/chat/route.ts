@@ -3,6 +3,7 @@ import {
   processUserTurn,
   processProactiveCheck,
   prepareStreamingTurn,
+  finalizeStreamingMessages,
   persistStreamingTurnAfterReply,
 } from "@/lib/brain";
 import {
@@ -12,7 +13,10 @@ import {
   getRelationshipWithDetails,
   getUserMemories,
   warmPersonaCache,
-  getTotalMessagesCount,
+  getOrCreateActiveConversation,
+  getConversationMessages,
+  getTotalConversationMessagesCount,
+  listUserConversations,
 } from "@/lib/db/queries";
 import { getAuthenticatedAppUser } from "@/lib/supabase/server";
 import { hasGeminiApiKey } from "@/lib/gemini";
@@ -30,7 +34,7 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await req.json();
-    const { action, message, messages, replyToId, personaId, stream, attachment } = body;
+    const { action, message, messages, replyToId, personaId, conversationId, stream, attachment } = body;
     const userId = authUser.id;
 
     // Handle intelligent conversation initiation during 30s inactivity
@@ -67,6 +71,7 @@ export async function POST(req: NextRequest) {
         email: authUser.email,
         username: metaUsername,
         personaId,
+        conversationId: typeof conversationId === "string" ? conversationId : null,
         message: trimmedMsg,
         replyToId: replyToId || null,
       });
@@ -89,15 +94,21 @@ export async function POST(req: NextRequest) {
             }
 
             const totalStreamMs = Math.round(performance.now() - prepared.tStart);
-            const cleanReply = fullText.replace(/^\[REACT:[^\]]+\]\s*/i, "").trim();
-            const savedUserMsg = await prepared.userMsgSavePromise.catch(() => null);
+            // Guarantee BOTH user and assistant messages are persisted in Postgres BEFORE closing SSE
+            const finalized = await finalizeStreamingMessages({
+              prepared,
+              fullReplyText: fullText,
+            });
 
             controller.enqueue(
               encoder.encode(
                 `data: ${JSON.stringify({
                   type: "done",
-                  reply: cleanReply,
-                  savedUserMessageId: savedUserMsg?.id || null,
+                  conversationId: prepared.conversation.id,
+                  reply: finalized.cleanReply,
+                  savedUserMessageId: finalized.savedUserMessageId,
+                  savedAssistantMessageId: finalized.savedAssistantMessageId,
+                  aiReactionEmoji: finalized.aiReactionEmoji,
                   has_gemini_key: hasGeminiApiKey(),
                   is_locked: prepared.stateResult.isLocked,
                   relationship: {
@@ -120,13 +131,14 @@ export async function POST(req: NextRequest) {
             );
             controller.close();
 
-            // Persist messages, scoring, and memories AFTER reply is sent
+            // Run secondary scoring, memory sync & rolling conversation summary AFTER reply is sent
             after(async () => {
               await persistStreamingTurnAfterReply({
                 prepared,
                 userMessageText: trimmedMsg,
                 replyToId: replyToId || null,
                 fullReplyText: fullText,
+                messagesAlreadySaved: true,
               });
             });
           } catch (err: any) {
@@ -152,6 +164,7 @@ export async function POST(req: NextRequest) {
     const result = await processUserTurn({
       userId,
       personaId,
+      conversationId: typeof conversationId === "string" ? conversationId : null,
       message: hasSingle ? message.trim() : undefined,
       messages: hasMulti ? messages : undefined,
       replyToId: replyToId || null,
@@ -183,6 +196,7 @@ export async function GET(req: NextRequest) {
 
     const searchParams = req.nextUrl.searchParams;
     const personaQuery = searchParams.get("personaId") || searchParams.get("persona") || undefined;
+    const requestedConversationId = searchParams.get("conversationId") || null;
 
     const user = await getOrCreateDefaultUser(authUser.id, authUser.email);
     const [allPersonas, persona, userMemories] = await Promise.all([
@@ -193,6 +207,21 @@ export async function GET(req: NextRequest) {
     // Pre-warm persona cache on initial page load so message #1 has zero cold cache penalty
     warmPersonaCache(persona.id).catch(() => {});
     const relationship = await getRelationshipWithDetails(user.id, persona.id);
+
+    const activeConversation = await getOrCreateActiveConversation({
+      userId: user.id,
+      personaId: persona.id,
+      relationshipStateId: relationship.id,
+      conversationId: requestedConversationId,
+    });
+
+    const [convMessages, totalMessages, conversations] = await Promise.all([
+      getConversationMessages(activeConversation.id, user.id, 50),
+      getTotalConversationMessagesCount(activeConversation.id, user.id),
+      listUserConversations(user.id, persona.id),
+    ]);
+
+    relationship.messages = convMessages;
 
     const isLocked = Boolean(
       relationship &&
@@ -205,8 +234,7 @@ export async function GET(req: NextRequest) {
     const isAdmin = Boolean(adminEmail && authUser.email?.toLowerCase() === adminEmail);
 
     // Detect if the previous chat ended with goodnight/bye and enough time has passed to greet first
-    const msgs = relationship?.messages || [];
-    const totalMessages = relationship ? await getTotalMessagesCount(relationship.id) : 0;
+    const msgs = convMessages;
     const hasMoreMessages = totalMessages > msgs.length;
     const lastMsg = msgs[msgs.length - 1];
     const lastUserMsg = [...msgs].reverse().find((m) => m.role === "user");
@@ -234,6 +262,13 @@ export async function GET(req: NextRequest) {
       },
       persona: { id: persona.id, name: persona.name, temperament: persona.temperament },
       all_personas: allPersonas,
+      conversation: {
+        id: activeConversation.id,
+        title: activeConversation.title,
+        lastMessageAt: activeConversation.lastMessageAt,
+        createdAt: activeConversation.createdAt,
+      },
+      conversations,
       relationship,
       user_memories: userMemories,
       user_style_summary: user.styleSummary || null,

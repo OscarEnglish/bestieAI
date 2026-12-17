@@ -44,6 +44,7 @@ model User {
   updatedAt              DateTime            @updatedAt
 
   relationshipStates     RelationshipState[]
+  conversations          Conversation[]
   messages               Message[]
   memories               UserMemory[]
   pushSubscriptions      PushSubscription[]
@@ -115,6 +116,7 @@ model Persona {
   updatedAt          DateTime            @updatedAt
 
   relationshipStates RelationshipState[]
+  conversations      Conversation[]
   messages           Message[]
   worldContexts      WorldContext[]
 }
@@ -157,9 +159,31 @@ model RelationshipState {
   user             User              @relation(fields: [userId], references: [id], onDelete: Cascade)
   persona          Persona           @relation(fields: [personaId], references: [id], onDelete: Cascade)
   boundaries       DynamicBoundary[]
+  conversations    Conversation[]
   messages         Message[]
 
   @@unique([userId, personaId])
+}
+
+model Conversation {
+  id                  String            @id @default(cuid())
+  userId              String
+  personaId           String
+  relationshipStateId String
+  title               String            @default("New Chat")
+  summary             String?           // Rolling summary of older turns strictly scoped to this conversation
+  summarizedCount     Int               @default(0)
+  lastMessageAt       DateTime          @default(now())
+  createdAt           DateTime          @default(now())
+  updatedAt           DateTime          @updatedAt
+
+  user                User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  persona             Persona           @relation(fields: [personaId], references: [id], onDelete: Cascade)
+  relationshipState   RelationshipState @relation(fields: [relationshipStateId], references: [id], onDelete: Cascade)
+  messages            Message[]
+
+  @@index([userId, personaId, lastMessageAt])
+  @@index([relationshipStateId, lastMessageAt])
 }
 
 model DynamicBoundary {
@@ -178,6 +202,7 @@ model DynamicBoundary {
 
 model Message {
   id                  String             @id @default(cuid())
+  conversationId      String?
   relationshipStateId String?
   userId              String?
   personaId           String?
@@ -195,7 +220,10 @@ model Message {
   replyTo             Message?           @relation("MessageReplies", fields: [replyToId], references: [id], onDelete: SetNull)
   replies             Message[]          @relation("MessageReplies")
 
+  conversation        Conversation?      @relation(fields: [conversationId], references: [id], onDelete: Cascade)
   relationshipState   RelationshipState? @relation(fields: [relationshipStateId], references: [id], onDelete: Cascade)
   user                User?              @relation(fields: [userId], references: [id], onDelete: Cascade)
   persona             Persona?           @relation(fields: [personaId], references: [id], onDelete: SetNull)
+
+  @@index([conversationId, timestamp, id])
 }

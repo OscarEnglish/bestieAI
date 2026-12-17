@@ -36,6 +36,7 @@ export interface BrainPersonaContext {
   persona_nickname?: string | null;
   user_style_summary?: string | null;
   evolved_persona?: string | null;
+  conversation_summary?: string | null;
   collectiveUpgrades?: Array<{
     version: number;
     title: string;
@@ -234,7 +235,15 @@ ${
         .join("\n")
     : "(No memories recorded yet)"
 }
-- MEMORY RECALL RULE: Remember and naturally reference what the user told you earlier today, yesterday, or in past chats whenever it's relevant or they ask what you remember! Just don't awkwardly force old homework into unrelated banter.
+- MEMORY RECALL & CONTINUITY RULE: Always read the conversation history above carefully. When the user sends a follow-up referring to something discussed earlier (e.g. "I decided what I want to do", "about what I told you", "remember that"), naturally reference the specific topic/detail from earlier in this conversation (like their business idea, project, exam, or plan) so they clearly feel remembered—never reply as if it's a brand-new topic!
+${
+  context.conversation_summary
+    ? `
+### EARLIER IN THIS CONVERSATION (OLDER TURNS SUMMARY — THIS THREAD ONLY)
+${context.conversation_summary}
+- Use this summary seamlessly so you remember earlier topics, ideas, plans, and decisions from THIS conversation when the user follows up. Never mention "my summary" or sound robotic about it.`
+    : ""
+}
 
 ### ACTIVE DYNAMIC BOUNDARIES
 ${
@@ -380,7 +389,7 @@ export async function generatePersonaResponse(params: {
           : "they haven't genuinely apologized yet"
       }). Reply in 1 short, natural human text (under 15 words) saying you still need a minute to cool off—do NOT use robotic templates or say "crossed my boundary on respect".`
     : baseSystemPrompt;
-  const chatHistoryFormatted = normalizeGeminiHistory(history.slice(-10));
+  const chatHistoryFormatted = normalizeGeminiHistory(history.slice(-24));
   const useSearch = !attachment && needsLiveWebSearch(message);
 
   const userParts: any[] = [];
@@ -506,7 +515,7 @@ export async function* generatePersonaResponseStream(params: {
       }). Reply in 1 short, natural human text (under 15 words) saying you still need a minute to cool off.`
     : baseSystemPrompt;
 
-  const chatHistoryFormatted = normalizeGeminiHistory(history.slice(-10));
+  const chatHistoryFormatted = normalizeGeminiHistory(history.slice(-24));
   const useSearch = needsLiveWebSearch(message);
 
   for (const model of CANDIDATE_MODELS) {
@@ -536,7 +545,13 @@ export async function* generatePersonaResponseStream(params: {
         }
       }
       if (emitted) return;
-    } catch {
+    } catch (e: any) {
+      const status = e?.status || e?.code;
+      const errMsg = String(e?.message || "");
+      if (status === 429 || status === 503 || status === 404 || /429|quota|503|404/i.test(errMsg)) {
+        console.warn(`Streaming model ${model} unavailable (${status || "err"}), switching to next fallback...`);
+        continue;
+      }
       try {
         const fallbackStream = await ai.models.generateContentStream({
           model,

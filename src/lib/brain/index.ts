@@ -26,6 +26,7 @@ import {
   applyDailyXpCap,
 } from "./stateMachine";
 import { extractAndSyncMemories } from "./memory";
+import { maybeUpdateConversationSummary } from "./contextWindow";
 import {
   generateMultiMessageResponses,
   generatePersonaResponse,
@@ -50,6 +51,7 @@ export * from "./personas";
 export * from "./autonomy";
 export * from "./worldFeed";
 export * from "./selfUpgrade";
+export * from "./contextWindow";
 
 export interface InputMessageItem {
   content: string;
@@ -58,6 +60,7 @@ export interface InputMessageItem {
 
 export interface SavedMessageItem {
   id: string;
+  conversationId?: string | null;
   role: string;
   content: string;
   replyToId?: string | null;
@@ -68,6 +71,7 @@ export interface SavedMessageItem {
 export interface ProcessUserTurnParams {
   userId?: string;
   personaId?: string;
+  conversationId?: string | null;
   message?: string;
   messages?: Array<string | InputMessageItem>;
   replyToId?: string | null;
@@ -75,6 +79,7 @@ export interface ProcessUserTurnParams {
 }
 
 export interface ProcessUserTurnResult {
+  conversationId: string;
   reply: string;
   replies: SavedMessageItem[];
   userMessages: SavedMessageItem[];
@@ -116,6 +121,7 @@ export interface ProcessProactiveCheckResult {
 export async function processUserTurn({
   userId,
   personaId,
+  conversationId,
   message,
   messages,
   replyToId,
@@ -154,20 +160,28 @@ export async function processUserTurn({
     user,
     persona,
     relationship,
+    conversation,
     userMemories,
     worldContexts,
     collectiveUpgrades,
-  } = await getFastTurnContext(userId || "default-fallback-user", personaId);
+  } = await getFastTurnContext(
+    userId || "default-fallback-user",
+    personaId,
+    null,
+    null,
+    conversationId
+  );
   const dbReadsMs = Math.round(performance.now() - tDbReadStart);
 
   const now = new Date();
 
-  // 3. Save each incoming user message individually
+  // 3. Save each incoming user message individually (scoped strictly to conversation.id)
   const tSaveUserStart = performance.now();
   const savedUserMessages: SavedMessageItem[] = [];
   for (let i = 0; i < rawInputList.length; i++) {
     const raw = rawInputList[i];
     const createdUserMsg = await saveMessage({
+      conversationId: conversation.id,
       relationshipStateId: relationship.id,
       userId: user.id,
       personaId: persona.id,
@@ -292,16 +306,17 @@ export async function processUserTurn({
       personaTake: w.personaTake,
     })),
     evolved_persona: relationship.evolved_persona,
+    conversation_summary: conversation.summary || null,
     persona_nickname: relationship.persona_nickname,
     user_nickname: relationship.user_nickname || user.username || user.name,
     user_style_summary: user.styleSummary,
     collectiveUpgrades,
   };
 
-  // Build chat history from recent messages
+  // Build chronological chat history strictly from this conversation (already oldest -> newest)
   const recentHistory = (relationship.messages || [])
     .slice()
-    .map((m) => ({
+    .map((m: { role: string; content: string }) => ({
       role: m.role as "user" | "assistant" | "system",
       content: m.content,
     }));
@@ -363,6 +378,7 @@ export async function processUserTurn({
     if (!cleanContent) continue;
 
     const createdAssistantMsg = await saveMessage({
+      conversationId: conversation.id,
       relationshipStateId: relationship.id,
       userId: user.id,
       personaId: persona.id,
@@ -384,6 +400,7 @@ export async function processUserTurn({
       recentHistory
     );
     const fallbackMsg = await saveMessage({
+      conversationId: conversation.id,
       relationshipStateId: relationship.id,
       userId: user.id,
       personaId: persona.id,
@@ -396,8 +413,13 @@ export async function processUserTurn({
     savedAssistantReplies.push(fallbackMsg as SavedMessageItem);
   }
 
-  // 11. Run Bidirectional Memory Sync & Bounded Persona Evolution asynchronously in background
+  // 11. Run Bidirectional Memory Sync, Conversation Summary & Bounded Persona Evolution in background
   const combinedReplies = savedAssistantReplies.map((r) => r.content).join(" ");
+  maybeUpdateConversationSummary({
+    conversationId: conversation.id,
+    userId: user.id,
+    personaName: relationship.persona_nickname || persona.name,
+  }).catch(() => {});
   extractAndSyncMemories({
     userId: user.id,
     userMessage: combinedText,
@@ -452,6 +474,7 @@ export async function processUserTurn({
   console.log("[TIMING] processUserTurn:", JSON.stringify(timings));
 
   return {
+    conversationId: conversation.id,
     reply: savedAssistantReplies.map((r) => r.content).join("\n\n"),
     replies: savedAssistantReplies,
     userMessages: savedUserMessages,
@@ -504,21 +527,22 @@ function mergeHotHistory(
       recentSet.add(sig);
     }
   }
-  return merged.slice(-10);
+  return merged.slice(-24);
 }
 
 /**
  * Fast Streaming Turn:
- * 1) 1 parallel DB read (getFastTurnContext) + hot turn cache merge
+ * 1) 1 parallel DB read (getFastTurnContext) scoped strictly to conversationId
  * 2) 0ms heuristic sentiment + state check (no blocking second AI call)
- * 3) Starts saving user message IN PARALLEL with streaming AI reply (0ms delay, zero loss)
- * 4) Saves assistant reply + runs scoring/memories after tokens finish
+ * 3) Starts saving user message IN PARALLEL with streaming AI reply
+ * 4) Awaits BOTH user & assistant saves before closing SSE stream (zero lost messages on refresh!)
  */
 export async function prepareStreamingTurn(params: {
   userId: string;
   email?: string | null;
   username?: string | null;
   personaId?: string;
+  conversationId?: string | null;
   message: string;
   replyToId?: string | null;
 }) {
@@ -528,6 +552,7 @@ export async function prepareStreamingTurn(params: {
     user,
     persona,
     relationship,
+    conversation,
     userMemories,
     worldContexts,
     collectiveUpgrades,
@@ -535,26 +560,26 @@ export async function prepareStreamingTurn(params: {
     params.userId,
     params.personaId,
     params.email,
-    params.username
+    params.username,
+    params.conversationId
   );
   const dbReadsMs = Math.round(performance.now() - tDbReadStart);
 
   const now = new Date();
-  const hotKey = `${user.id}:${persona.id}`;
+  // Scope hot turn buffer strictly to (user, conversation) so different conversations NEVER leak
+  const hotKey = `${user.id}:${conversation.id}`;
 
-  // Merge any ultra-recent turns from memory so rapid back-to-back texts never miss context
-  const dbHistory = (relationship.messages || [])
-    .slice()
-    .reverse()
-    .map((m) => ({
-      role: m.role as "user" | "assistant" | "system",
-      content: m.content,
-    }));
+  // relationship.messages is ALREADY in chronological order (oldest -> newest) from getFastTurnContext!
+  const dbHistory = (relationship.messages || []).map((m: { role: string; content: string }) => ({
+    role: m.role as "user" | "assistant" | "system",
+    content: m.content,
+  }));
   const recentHistory = mergeHotHistory(hotKey, dbHistory);
 
   // Immediately record user message in hot buffer AND fire DB save in parallel with Gemini!
   recordHotTurn(hotKey, "user", params.message);
   const userMsgSavePromise = saveMessage({
+    conversationId: conversation.id,
     relationshipStateId: relationship.id,
     userId: user.id,
     personaId: persona.id,
@@ -623,6 +648,7 @@ export async function prepareStreamingTurn(params: {
       personaTake: w.personaTake,
     })),
     evolved_persona: relationship.evolved_persona,
+    conversation_summary: conversation.summary || null,
     persona_nickname: relationship.persona_nickname,
     user_nickname: relationship.user_nickname || user.username || user.name,
     user_style_summary: user.styleSummary,
@@ -645,6 +671,7 @@ export async function prepareStreamingTurn(params: {
     user,
     persona,
     relationship,
+    conversation,
     sentimentContext,
     evaluation,
     stateResult,
@@ -654,14 +681,21 @@ export async function prepareStreamingTurn(params: {
   };
 }
 
-export async function persistStreamingTurnAfterReply(params: {
+/**
+ * Awaits BOTH user and assistant message persistence BEFORE closing the SSE stream
+ * so refreshing immediately after a reply never loses messages or breaks message IDs.
+ */
+export async function finalizeStreamingMessages(params: {
   prepared: Awaited<ReturnType<typeof prepareStreamingTurn>>;
-  userMessageText: string;
-  replyToId?: string | null;
   fullReplyText: string;
-}) {
-  const { prepared, userMessageText, fullReplyText } = params;
-  const { user, persona, relationship, sentimentContext, now, hotKey, userMsgSavePromise } = prepared;
+}): Promise<{
+  savedUserMessageId: string | null;
+  savedAssistantMessageId: string | null;
+  cleanReply: string;
+  aiReactionEmoji: string | null;
+}> {
+  const { prepared, fullReplyText } = params;
+  const { user, persona, relationship, conversation, now, hotKey, userMsgSavePromise } = prepared;
 
   let cleanReply = fullReplyText.trim();
   let aiReactionEmoji: string | null = null;
@@ -675,15 +709,16 @@ export async function persistStreamingTurnAfterReply(params: {
     recordHotTurn(hotKey, "assistant", cleanReply);
   }
 
-  // Wait for the already-in-flight user message save (typically already done during streaming!)
   const savedUserMsg = await userMsgSavePromise;
 
   if (aiReactionEmoji && savedUserMsg?.id) {
     await setAiReactionOnMessage(savedUserMsg.id, aiReactionEmoji).catch(() => {});
   }
 
+  let savedAssistantMsg: { id: string } | null = null;
   if (cleanReply) {
-    await saveMessage({
+    savedAssistantMsg = await saveMessage({
+      conversationId: conversation.id,
       relationshipStateId: relationship.id,
       userId: user.id,
       personaId: persona.id,
@@ -693,6 +728,31 @@ export async function persistStreamingTurnAfterReply(params: {
       replyToId: savedUserMsg?.id || null,
       timestamp: new Date(now.getTime() + 500),
     });
+  }
+
+  return {
+    savedUserMessageId: savedUserMsg?.id || null,
+    savedAssistantMessageId: savedAssistantMsg?.id || null,
+    cleanReply,
+    aiReactionEmoji,
+  };
+}
+
+export async function persistStreamingTurnAfterReply(params: {
+  prepared: Awaited<ReturnType<typeof prepareStreamingTurn>>;
+  userMessageText: string;
+  replyToId?: string | null;
+  fullReplyText: string;
+  messagesAlreadySaved?: boolean;
+}) {
+  const { prepared, userMessageText, fullReplyText, messagesAlreadySaved } = params;
+  const { user, persona, relationship, conversation, sentimentContext, now } = prepared;
+
+  let cleanReply = fullReplyText.replace(/^\[REACT:[^\]]+\]\s*/i, "").trim();
+
+  if (!messagesAlreadySaved) {
+    const finalized = await finalizeStreamingMessages({ prepared, fullReplyText });
+    cleanReply = finalized.cleanReply;
   }
 
   const finalEval = await evaluateSentimentWithGemini(userMessageText, sentimentContext).catch(
@@ -744,11 +804,18 @@ export async function persistStreamingTurnAfterReply(params: {
     last_user_message_at: now,
   }).catch(() => {});
 
-  await extractAndSyncMemories({
-    userId: user.id,
-    userMessage: userMessageText,
-    assistantReply: cleanReply,
-  }).catch(() => {});
+  await Promise.all([
+    extractAndSyncMemories({
+      userId: user.id,
+      userMessage: userMessageText,
+      assistantReply: cleanReply,
+    }).catch(() => {}),
+    maybeUpdateConversationSummary({
+      conversationId: conversation.id,
+      userId: user.id,
+      personaName: relationship.persona_nickname || persona.name,
+    }).catch(() => {}),
+  ]);
 }
 
 /**

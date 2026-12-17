@@ -17,6 +17,15 @@ interface MemoryItem {
   confidence: number;
 }
 
+interface ConversationSummaryItem {
+  id: string;
+  personaId: string;
+  title: string;
+  lastMessageAt: string;
+  createdAt: string;
+  _count?: { messages: number };
+}
+
 function resizeAvatarDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const objectUrl = URL.createObjectURL(file);
@@ -124,6 +133,12 @@ export default function BestieChatPage() {
   const [pushEnabled, setPushEnabled] = useState(false);
   const deferredInstallPromptRef = useRef<any>(null);
 
+  // Multi-conversation state (strictly isolated per conversationId)
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
+  const [conversations, setConversations] = useState<ConversationSummaryItem[]>([]);
+  const [showConversationsModal, setShowConversationsModal] = useState(false);
+  const [creatingConversation, setCreatingConversation] = useState(false);
+
   // Multi-message outgoing queue for rapid-fire typing
   const outgoingQueueRef = useRef<
     Array<{
@@ -181,16 +196,39 @@ export default function BestieChatPage() {
     scrollToBottom();
   }, [messages, isTyping]);
 
-  // Load initial chat data
-  const loadChatData = async (personaIdParam?: string) => {
+  // Load initial chat data (or switch persona / conversation)
+  const loadChatData = async (personaIdParam?: string, conversationIdParam?: string | null) => {
     try {
-      const url = personaIdParam ? `/api/chat?personaId=${personaIdParam}` : "/api/chat";
+      const qs = new URLSearchParams();
+      if (personaIdParam) qs.set("personaId", personaIdParam);
+      let convToLoad = conversationIdParam;
+      if (convToLoad === undefined && typeof window !== "undefined") {
+        try {
+          const storageKey = `bestie_active_conv_${personaIdParam || "default"}`;
+          convToLoad = localStorage.getItem(storageKey);
+        } catch {}
+      }
+      if (convToLoad) qs.set("conversationId", convToLoad);
+
+      const url = qs.toString() ? `/api/chat?${qs.toString()}` : "/api/chat";
       const res = await fetch(url);
       if (!res.ok) throw new Error("Failed to load chat data");
       const data = await res.json();
 
       if (data.all_personas) setAllPersonas(data.all_personas);
       if (data.persona) setPersona(data.persona);
+      if (data.conversation?.id) {
+        setActiveConversationId(data.conversation.id);
+        try {
+          if (data.persona?.id) {
+            localStorage.setItem(`bestie_active_conv_${data.persona.id}`, data.conversation.id);
+          }
+          localStorage.setItem("bestie_active_conv_default", data.conversation.id);
+        } catch {}
+      }
+      if (Array.isArray(data.conversations)) {
+        setConversations(data.conversations);
+      }
       if (typeof data.has_gemini_key === "boolean") setHasGeminiKey(data.has_gemini_key);
       if (typeof data.is_admin === "boolean") setIsAdmin(data.is_admin);
       if (data.user_memories) setMemories(data.user_memories);
@@ -599,6 +637,7 @@ export default function BestieChatPage() {
           message: singleItem ? singleItem.content : undefined,
           replyToId: currentReplyToId,
           personaId: persona?.id,
+          conversationId: activeConversationId,
           stream: isSingleStream,
           attachment: currentAttachment
             ? {
@@ -659,18 +698,36 @@ export default function BestieChatPage() {
               scrollToBottom();
             } else if (payload.type === "done") {
               if (typeof payload.has_gemini_key === "boolean") setHasGeminiKey(payload.has_gemini_key);
-              if (payload.savedUserMessageId && singleItem) {
-                const savedId = String(payload.savedUserMessageId);
+              if (payload.conversationId) {
+                setActiveConversationId(payload.conversationId);
+                try {
+                  if (persona?.id) {
+                    localStorage.setItem(`bestie_active_conv_${persona.id}`, payload.conversationId);
+                  }
+                  localStorage.setItem("bestie_active_conv_default", payload.conversationId);
+                } catch {}
+              }
+              if ((payload.savedUserMessageId || payload.savedAssistantMessageId) && singleItem) {
+                const savedUserId = payload.savedUserMessageId ? String(payload.savedUserMessageId) : null;
+                const savedAiId = payload.savedAssistantMessageId ? String(payload.savedAssistantMessageId) : null;
+                const aiReact = payload.aiReactionEmoji || undefined;
                 setMessages((prev) =>
                   prev.map((m) => {
-                    if (m.id === singleItem.tempId) {
-                      return { ...m, id: savedId };
+                    if (savedUserId && m.id === singleItem.tempId) {
+                      return { ...m, id: savedUserId, ...(aiReact ? { aiReaction: aiReact } : {}) };
                     }
-                    if (m.id === streamMsgId && m.replyToId === singleItem.tempId) {
+                    if (m.id === streamMsgId) {
+                      const nextReplyToId =
+                        savedUserId && m.replyToId === singleItem.tempId ? savedUserId : m.replyToId;
+                      const nextReplyTo =
+                        savedUserId && m.replyTo && m.replyTo.id === singleItem.tempId
+                          ? { ...m.replyTo, id: savedUserId }
+                          : m.replyTo;
                       return {
                         ...m,
-                        replyToId: savedId,
-                        replyTo: m.replyTo ? { ...m.replyTo, id: savedId } : m.replyTo,
+                        id: savedAiId || m.id,
+                        replyToId: nextReplyToId,
+                        replyTo: nextReplyTo,
                       };
                     }
                     return m;
@@ -975,6 +1032,49 @@ export default function BestieChatPage() {
     scheduleQueueFlush(false);
   };
 
+  const handleCreateNewConversation = async () => {
+    if (creatingConversation) return;
+    setCreatingConversation(true);
+    try {
+      const res = await fetch("/api/conversations", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ personaId: persona?.id }),
+      });
+      const data = await res.json();
+      if (res.ok && data.conversation?.id) {
+        setActiveConversationId(data.conversation.id);
+        if (Array.isArray(data.conversations)) setConversations(data.conversations);
+        setMessages([]);
+        setStoredHistory([]);
+        setHasMoreMessages(false);
+        setReplyingTo(null);
+        setEditingMessage(null);
+        setShowConversationsModal(false);
+        try {
+          if (persona?.id) {
+            localStorage.setItem(`bestie_active_conv_${persona.id}`, data.conversation.id);
+          }
+          localStorage.setItem("bestie_active_conv_default", data.conversation.id);
+        } catch {}
+        setToast("Started a fresh conversation!");
+      }
+    } catch {
+      setToast("Could not start new conversation");
+    } finally {
+      setCreatingConversation(false);
+    }
+  };
+
+  const handleSelectConversation = async (conversationId: string) => {
+    setShowConversationsModal(false);
+    if (conversationId === activeConversationId) return;
+    setInitialLoading(true);
+    setReplyingTo(null);
+    setEditingMessage(null);
+    await loadChatData(persona?.id, conversationId);
+  };
+
   const handleLoadOlderMessages = async () => {
     if (loadingOlder || !hasMoreMessages || messages.length === 0) return;
     const oldest = messages[0];
@@ -982,14 +1082,31 @@ export default function BestieChatPage() {
 
     try {
       setLoadingOlder(true);
-      const url = `/api/chat/messages?personaId=${encodeURIComponent(persona?.id || "")}&cursor=${encodeURIComponent(oldest.id)}&limit=40`;
-      const res = await fetch(url);
+      const qs = new URLSearchParams({
+        personaId: persona?.id || "",
+        cursor: oldest.id,
+        limit: "40",
+      });
+      if (activeConversationId) qs.set("conversationId", activeConversationId);
+      const res = await fetch(`/api/chat/messages?${qs.toString()}`);
       if (!res.ok) return;
       const data = await res.json();
       if (Array.isArray(data.messages) && data.messages.length > 0) {
         skipNextAutoScrollRef.current = true;
-        setMessages((prev) => [...data.messages, ...prev]);
-        setStoredHistory((prev) => [...data.messages, ...prev]);
+        setMessages((prev) => {
+          const existingIds = new Set(prev.map((m) => m.id).filter(Boolean));
+          const uniqueOlder = data.messages.filter(
+            (m: MessageItem) => !m.id || !existingIds.has(m.id)
+          );
+          return uniqueOlder.length > 0 ? [...uniqueOlder, ...prev] : prev;
+        });
+        setStoredHistory((prev) => {
+          const existingIds = new Set(prev.map((m) => m.id).filter(Boolean));
+          const uniqueOlder = data.messages.filter(
+            (m: MessageItem) => !m.id || !existingIds.has(m.id)
+          );
+          return uniqueOlder.length > 0 ? [...uniqueOlder, ...prev] : prev;
+        });
       }
       setHasMoreMessages(Boolean(data.hasMore));
     } catch (err) {
@@ -1122,7 +1239,19 @@ export default function BestieChatPage() {
           resetting={resetting}
           onOpenMemories={() => setShowMemoryModal(true)}
           onOpenKeyModal={() => setShowKeyModal(true)}
-          onNewChat={() => setMessages([])}
+          onNewChat={handleCreateNewConversation}
+          onOpenConversations={() => {
+            setShowConversationsModal(true);
+            if (persona?.id) {
+              fetch(`/api/conversations?personaId=${encodeURIComponent(persona.id)}`)
+                .then((r) => r.json())
+                .then((d) => {
+                  if (Array.isArray(d.conversations)) setConversations(d.conversations);
+                })
+                .catch(() => {});
+            }
+          }}
+          conversationsCount={conversations.length}
           onSimulateRoutine={handleSimulateRoutine}
           onSyncWorldFeed={handleSyncWorldFeed}
           syncingWorld={syncingWorld}
@@ -1815,6 +1944,83 @@ export default function BestieChatPage() {
           </div>
         </div>
       )}
+      {/* Conversations History & Switcher Modal */}
+      {showConversationsModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
+          <div className="w-full max-w-md bg-[#111b21] border border-[#2a3942] rounded-2xl p-5 shadow-2xl flex flex-col max-h-[82vh]">
+            <div className="flex items-center justify-between pb-3 border-b border-[#222e35]">
+              <div>
+                <h3 className="text-base font-bold text-[#e9edef]">Conversations</h3>
+                <p className="text-[11px] text-[#8696a0]">
+                  Switch between your saved chats with {personaNickname || persona?.name || "Bestie AI"}
+                </p>
+              </div>
+              <button
+                onClick={() => setShowConversationsModal(false)}
+                className="p-1 rounded-full text-[#8696a0] hover:text-white hover:bg-[#202c33]"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="py-3">
+              <button
+                type="button"
+                disabled={creatingConversation}
+                onClick={handleCreateNewConversation}
+                className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white transition-colors disabled:opacity-50"
+              >
+                {creatingConversation ? "Creating..." : "+ Start New Conversation"}
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto space-y-2 pr-1">
+              {conversations.length === 0 ? (
+                <p className="text-xs text-center text-[#8696a0] py-6">No saved conversations yet.</p>
+              ) : (
+                conversations.map((conv) => {
+                  const isActive = conv.id === activeConversationId;
+                  const count = conv._count?.messages ?? 0;
+                  const lastDate = conv.lastMessageAt
+                    ? new Date(conv.lastMessageAt).toLocaleString([], {
+                        month: "short",
+                        day: "numeric",
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })
+                    : "";
+                  return (
+                    <button
+                      key={conv.id}
+                      type="button"
+                      onClick={() => handleSelectConversation(conv.id)}
+                      className={`w-full text-left px-3.5 py-2.5 rounded-xl border transition-all ${
+                        isActive
+                          ? "bg-emerald-500/15 border-emerald-500/50 text-white"
+                          : "bg-[#202c33]/70 border-white/10 text-zinc-200 hover:bg-[#202c33]"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold truncate">{conv.title || "New Chat"}</span>
+                        {isActive && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-emerald-500/25 text-emerald-300 shrink-0">
+                            Active
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center justify-between mt-1 text-[10px] text-[#8696a0]">
+                        <span>{count} {count === 1 ? "message" : "messages"}</span>
+                        <span>{lastDate}</span>
+                      </div>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* 3-Message Add to Home Screen Prompt */}
       {showInstallModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">

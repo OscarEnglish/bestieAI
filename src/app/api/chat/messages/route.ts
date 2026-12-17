@@ -3,7 +3,8 @@ import { getAuthenticatedAppUser } from "@/lib/supabase/server";
 import {
   getPersonaByIdOrName,
   getRawRelationshipState,
-  getOlderMessagesForRelationship,
+  getOlderMessagesForConversation,
+  getOrCreateActiveConversation,
 } from "@/lib/db/queries";
 
 export async function GET(req: NextRequest) {
@@ -15,6 +16,7 @@ export async function GET(req: NextRequest) {
 
     const searchParams = req.nextUrl.searchParams;
     const personaQuery = searchParams.get("personaId") || searchParams.get("persona") || undefined;
+    const conversationIdParam = searchParams.get("conversationId") || null;
     const cursor = searchParams.get("cursor") || "";
     const rawLimit = Number(searchParams.get("limit") || 40);
     const limit = Math.max(10, Math.min(100, isNaN(rawLimit) ? 40 : rawLimit));
@@ -29,7 +31,19 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ messages: [], hasMore: false });
     }
 
-    const result = await getOlderMessagesForRelationship(relationship.id, cursor, limit);
+    const activeConv = await getOrCreateActiveConversation({
+      userId: authUser.id,
+      personaId: persona.id,
+      relationshipStateId: relationship.id,
+      conversationId: conversationIdParam,
+    });
+
+    const result = await getOlderMessagesForConversation(
+      activeConv.id,
+      authUser.id,
+      cursor,
+      limit
+    );
     return NextResponse.json(result);
   } catch (error: any) {
     console.error("Error in /api/chat/messages GET:", error);

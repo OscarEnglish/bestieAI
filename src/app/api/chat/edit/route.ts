@@ -117,14 +117,18 @@ export async function POST(req: NextRequest) {
       collectiveUpgrades,
     };
 
-    // History strictly before the edited message
+    // History strictly before the edited message (scoped to the same conversation)
+    const convScope = existingMsg.conversationId
+      ? { conversationId: existingMsg.conversationId, userId: authUser.id }
+      : { relationshipStateId: relationship.id, userId: authUser.id };
+
     const priorMessages = await prisma.message.findMany({
       where: {
-        relationshipStateId: relationship.id,
+        ...convScope,
         timestamp: { lt: existingMsg.timestamp },
       },
-      orderBy: { timestamp: "desc" },
-      take: 12,
+      orderBy: [{ timestamp: "desc" }, { id: "desc" }],
+      take: 24,
       select: { role: true, content: true },
     });
 
@@ -144,7 +148,7 @@ export async function POST(req: NextRequest) {
     // 3. Find the immediate assistant reply for this turn (before any subsequent user message)
     const nextUserMsg = await prisma.message.findFirst({
       where: {
-        relationshipStateId: relationship.id,
+        ...convScope,
         role: "user",
         timestamp: { gt: existingMsg.timestamp },
       },
@@ -154,7 +158,7 @@ export async function POST(req: NextRequest) {
 
     const existingAssistantReply = await prisma.message.findFirst({
       where: {
-        relationshipStateId: relationship.id,
+        ...convScope,
         role: "assistant",
         timestamp: {
           gt: existingMsg.timestamp,
@@ -178,6 +182,7 @@ export async function POST(req: NextRequest) {
     } else {
       isNewReply = true;
       updatedReply = await saveMessage({
+        conversationId: existingMsg.conversationId,
         relationshipStateId: relationship.id,
         userId: user.id,
         personaId: persona.id,

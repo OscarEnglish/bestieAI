@@ -18,6 +18,7 @@ import {
   LogOut,
   UserCircle2,
   ImagePlus,
+  History,
 } from "lucide-react";
 import { CHAT_THEMES, ChatThemeId } from "./themes";
 import { AI_AVATARS, AiAvatarId } from "./avatars";
@@ -43,6 +44,8 @@ export interface ChatHeaderProps {
   onOpenMemories: () => void;
   onOpenKeyModal: () => void;
   onNewChat?: () => void;
+  onOpenConversations?: () => void;
+  conversationsCount?: number;
   onSimulateRoutine?: () => void;
   onSyncWorldFeed?: () => void;
   syncingWorld?: boolean;
@@ -76,6 +79,8 @@ export function ChatHeader({
   onOpenMemories,
   onOpenKeyModal,
   onNewChat,
+  onOpenConversations,
+  conversationsCount = 0,
   onSimulateRoutine,
   onSyncWorldFeed,
   syncingWorld = false,
@@ -220,11 +225,22 @@ export function ChatHeader({
           </button>
         )}
 
-        {/* New Chat (Open Sheet) Button */}
+        {/* Previous Conversations Button */}
+        {onOpenConversations && (
+          <button
+            onClick={onOpenConversations}
+            title={`Conversations (${conversationsCount})`}
+            className="p-2 rounded-full text-zinc-400 hover:text-white hover:bg-white/10 transition-colors"
+          >
+            <History className="w-4 h-4" />
+          </button>
+        )}
+
+        {/* New Chat Button */}
         {onNewChat && (
           <button
             onClick={onNewChat}
-            title="New Chat (Open Blank Sheet)"
+            title="Start New Conversation"
             className="p-2 rounded-full text-zinc-400 hover:text-white hover:bg-white/10 transition-colors"
           >
             <SquarePen className="w-4 h-4" />

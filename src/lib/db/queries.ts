@@ -405,13 +405,14 @@ export async function warmPersonaCache(personaIdOrName?: string) {
 
 /**
  * Fast 1-roundtrip context loader for chat turns.
- * Caches shared persona/world/upgrades for 60s and fetches user + last 10 messages in 1 query.
+ * Scoped strictly to the authenticated user and target conversationId.
  */
 export async function getFastTurnContext(
   userId: string,
   personaIdOrName?: string,
   email?: string | null,
-  username?: string | null
+  username?: string | null,
+  conversationId?: string | null
 ) {
   const cacheKey = personaIdOrName || "AI-1";
   const nowMs = Date.now();
@@ -436,52 +437,75 @@ export async function getFastTurnContext(
         relationshipStates: {
           include: {
             boundaries: true,
-            messages: {
-              orderBy: { timestamp: "desc" },
-              take: 16,
-              select: { id: true, role: true, content: true, timestamp: true },
-            },
           },
         },
       },
     }),
   ]);
 
+  let resolvedUser: {
+    id: string;
+    email: string;
+    username: string | null;
+    name: string | null;
+    styleSummary: string | null;
+  };
+  type FastRelationshipBase = Omit<
+    Awaited<ReturnType<typeof getRelationshipWithDetails>>,
+    "messages"
+  >;
+  let rel: FastRelationshipBase;
+  let userMemories: Awaited<ReturnType<typeof getUserMemories>> = [];
+
   if (!userWithDetails) {
-    const resolvedUser = await ensureUserInitialized(userId, email, username);
-    const resolvedRel = await getRelationshipWithDetails(resolvedUser.id, cached.persona.id);
-    if (resolvedRel.messages && resolvedRel.messages.length > 0) {
-      resolvedRel.messages = resolvedRel.messages.slice().reverse();
-    }
-    return {
-      user: resolvedUser,
-      persona: cached.persona,
-      relationship: resolvedRel,
-      userMemories: [],
-      worldContexts: cached.worldContexts,
-      collectiveUpgrades: cached.collectiveUpgrades,
+    const initUser = await ensureUserInitialized(userId, email, username);
+    resolvedUser = {
+      id: initUser.id,
+      email: initUser.email,
+      username: initUser.username,
+      name: initUser.name,
+      styleSummary: initUser.styleSummary,
     };
-  }
-
-  const rel =
-    userWithDetails.relationshipStates.find((r) => r.personaId === cached.persona.id) ??
-    (await getRelationshipWithDetails(userWithDetails.id, cached.persona.id));
-
-  if (rel.messages && rel.messages.length > 0) {
-    rel.messages = rel.messages.slice().reverse();
-  }
-
-  return {
-    user: {
+    rel = await getRelationshipWithDetails(initUser.id, cached.persona.id);
+    userMemories = [];
+  } else {
+    resolvedUser = {
       id: userWithDetails.id,
       email: userWithDetails.email,
       username: userWithDetails.username,
       name: userWithDetails.name,
       styleSummary: userWithDetails.styleSummary,
-    },
+    };
+    rel =
+      userWithDetails.relationshipStates.find((r) => r.personaId === cached.persona.id) ??
+      (await getRelationshipWithDetails(userWithDetails.id, cached.persona.id));
+    userMemories = userWithDetails.memories;
+  }
+
+  const conversation = await getOrCreateActiveConversation({
+    userId: resolvedUser.id,
+    personaId: cached.persona.id,
+    relationshipStateId: rel.id,
+    conversationId,
+  });
+
+  // Load latest 24 messages strictly for THIS conversation in chronological order (reversed ONCE)
+  const latestConvMessages = await prisma.message.findMany({
+    where: { conversationId: conversation.id, userId: resolvedUser.id },
+    orderBy: [{ timestamp: "desc" }, { id: "desc" }],
+    take: 24,
+    select: { id: true, role: true, content: true, timestamp: true },
+  });
+
+  return {
+    user: resolvedUser,
     persona: cached.persona,
-    relationship: rel,
-    userMemories: userWithDetails.memories,
+    relationship: {
+      ...rel,
+      messages: latestConvMessages.slice().reverse(),
+    },
+    conversation,
+    userMemories,
     worldContexts: cached.worldContexts,
     collectiveUpgrades: cached.collectiveUpgrades,
   };
@@ -596,10 +620,173 @@ export async function deleteUserMemory(id: string) {
 }
 
 // ==========================================
+// CONVERSATION QUERIES (STRICT USER ISOLATION)
+// ==========================================
+
+export async function listUserConversations(userId: string, personaId?: string) {
+  return prisma.conversation.findMany({
+    where: {
+      userId,
+      ...(personaId ? { personaId } : {}),
+    },
+    orderBy: { lastMessageAt: "desc" },
+    take: 50,
+    select: {
+      id: true,
+      userId: true,
+      personaId: true,
+      relationshipStateId: true,
+      title: true,
+      lastMessageAt: true,
+      createdAt: true,
+      _count: { select: { messages: true } },
+    },
+  });
+}
+
+export async function createConversation(data: {
+  userId: string;
+  personaId: string;
+  relationshipStateId: string;
+  title?: string;
+}) {
+  return prisma.conversation.create({
+    data: {
+      userId: data.userId,
+      personaId: data.personaId,
+      relationshipStateId: data.relationshipStateId,
+      title: data.title?.trim() || "New Chat",
+      lastMessageAt: new Date(),
+    },
+  });
+}
+
+export async function getOrCreateActiveConversation(params: {
+  userId: string;
+  personaId: string;
+  relationshipStateId: string;
+  conversationId?: string | null;
+}) {
+  const { userId, personaId, relationshipStateId, conversationId } = params;
+
+  if (conversationId) {
+    // Strict isolation: only return if owned by this exact user and persona
+    const requested = await prisma.conversation.findFirst({
+      where: { id: conversationId, userId, personaId },
+    });
+    if (requested) return requested;
+  }
+
+  // Otherwise load the most recent conversation for this (user, persona)
+  const latest = await prisma.conversation.findFirst({
+    where: { userId, personaId },
+    orderBy: { lastMessageAt: "desc" },
+  });
+  if (latest) return latest;
+
+  // Create initial conversation and seamlessly attach any legacy null-conversationId messages
+  const firstUserMsg = await prisma.message.findFirst({
+    where: { relationshipStateId, userId, conversationId: null, role: "user" },
+    orderBy: { timestamp: "asc" },
+    select: { content: true },
+  });
+  const lastLegacyMsg = await prisma.message.findFirst({
+    where: { relationshipStateId, userId, conversationId: null },
+    orderBy: { timestamp: "desc" },
+    select: { timestamp: true },
+  });
+
+  const created = await prisma.conversation.create({
+    data: {
+      userId,
+      personaId,
+      relationshipStateId,
+      title: firstUserMsg?.content
+        ? firstUserMsg.content.replace(/\s+/g, " ").trim().slice(0, 48)
+        : "New Chat",
+      lastMessageAt: lastLegacyMsg?.timestamp || new Date(),
+    },
+  });
+
+  await prisma.message.updateMany({
+    where: { relationshipStateId, userId, conversationId: null },
+    data: { conversationId: created.id },
+  });
+
+  return created;
+}
+
+export async function getConversationMessages(
+  conversationId: string,
+  userId: string,
+  take: number = 50
+) {
+  const rows = await prisma.message.findMany({
+    where: { conversationId, userId },
+    orderBy: [{ timestamp: "desc" }, { id: "desc" }],
+    take,
+    include: {
+      replyTo: {
+        select: { id: true, content: true, role: true },
+      },
+    },
+  });
+  return rows.reverse();
+}
+
+export async function getTotalConversationMessagesCount(
+  conversationId: string,
+  userId: string
+) {
+  return prisma.message.count({
+    where: { conversationId, userId },
+  });
+}
+
+export async function getOlderMessagesForConversation(
+  conversationId: string,
+  userId: string,
+  cursorId: string,
+  take: number = 40
+) {
+  const cursorMsg = await prisma.message.findFirst({
+    where: { id: cursorId, conversationId, userId },
+    select: { id: true, timestamp: true },
+  });
+
+  if (!cursorMsg) {
+    return { messages: [], hasMore: false };
+  }
+
+  const rows = await prisma.message.findMany({
+    where: {
+      conversationId,
+      userId,
+      OR: [
+        { timestamp: { lt: cursorMsg.timestamp } },
+        { timestamp: cursorMsg.timestamp, id: { lt: cursorMsg.id } },
+      ],
+    },
+    orderBy: [{ timestamp: "desc" }, { id: "desc" }],
+    take: take + 1,
+    include: {
+      replyTo: {
+        select: { id: true, content: true, role: true },
+      },
+    },
+  });
+
+  const hasMore = rows.length > take;
+  const page = rows.slice(0, take).reverse();
+  return { messages: page, hasMore };
+}
+
+// ==========================================
 // MESSAGE QUERIES
 // ==========================================
 
 export async function saveMessage(data: {
+  conversationId?: string | null;
   relationshipStateId: string;
   userId: string;
   personaId: string;
@@ -614,8 +801,12 @@ export async function saveMessage(data: {
 }) {
   let validReplyToId: string | null = null;
   if (data.replyToId) {
-    const parentExists = await prisma.message.findUnique({
-      where: { id: data.replyToId },
+    const parentExists = await prisma.message.findFirst({
+      where: {
+        id: data.replyToId,
+        userId: data.userId,
+        ...(data.conversationId ? { conversationId: data.conversationId } : {}),
+      },
       select: { id: true },
     });
     if (parentExists) {
@@ -623,8 +814,10 @@ export async function saveMessage(data: {
     }
   }
 
-  return prisma.message.create({
+  const ts = data.timestamp ?? new Date();
+  const created = await prisma.message.create({
     data: {
+      conversationId: data.conversationId ?? null,
       relationshipStateId: data.relationshipStateId,
       userId: data.userId,
       personaId: data.personaId,
@@ -635,7 +828,7 @@ export async function saveMessage(data: {
       attachmentType: data.attachmentType ?? null,
       attachmentName: data.attachmentName ?? null,
       attachmentPreview: data.attachmentPreview ?? null,
-      timestamp: data.timestamp ?? new Date(),
+      timestamp: ts,
     },
     include: {
       replyTo: {
@@ -643,6 +836,29 @@ export async function saveMessage(data: {
       },
     },
   });
+
+  // Keep conversation metadata fresh & auto-title "New Chat" from the first user message
+  if (data.conversationId) {
+    const updatePayload: { lastMessageAt: Date; title?: string } = { lastMessageAt: ts };
+    if (data.role === "user" && data.content.trim()) {
+      const conv = await prisma.conversation.findFirst({
+        where: { id: data.conversationId, userId: data.userId },
+        select: { title: true },
+      });
+      if (conv && (conv.title === "New Chat" || conv.title === "Previous Chat")) {
+        const cleanTitle = data.content.replace(/\s+/g, " ").trim().slice(0, 48);
+        if (cleanTitle) updatePayload.title = cleanTitle;
+      }
+    }
+    await prisma.conversation
+      .update({
+        where: { id: data.conversationId },
+        data: updatePayload,
+      })
+      .catch(() => {});
+  }
+
+  return created;
 }
 
 export async function getTotalMessagesCount(relationshipStateId: string) {

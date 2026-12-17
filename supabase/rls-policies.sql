@@ -4,6 +4,7 @@
 ALTER TABLE "User" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "UserMemory" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "RelationshipState" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "Conversation" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "Message" ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS "Users can view own profile" ON "User";
@@ -21,6 +22,11 @@ CREATE POLICY "Users manage own memories" ON "UserMemory"
 
 DROP POLICY IF EXISTS "Users manage own relationships" ON "RelationshipState";
 CREATE POLICY "Users manage own relationships" ON "RelationshipState"
+  FOR ALL USING (auth.uid()::text = "userId")
+  WITH CHECK (auth.uid()::text = "userId");
+
+DROP POLICY IF EXISTS "Users manage own conversations" ON "Conversation";
+CREATE POLICY "Users manage own conversations" ON "Conversation"
   FOR ALL USING (auth.uid()::text = "userId")
   WITH CHECK (auth.uid()::text = "userId");
 
