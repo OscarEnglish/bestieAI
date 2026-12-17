@@ -9,7 +9,7 @@ import {
   getRecentMessages,
   saveMessage,
 } from "../db/queries";
-import { getGenAIClient, CANDIDATE_MODELS } from "./sentiment";
+import { getGenAIClients, CANDIDATE_MODELS } from "./sentiment";
 import { computeInactivityDecay } from "./stateMachine";
 
 export type ProactiveTrigger = "SILENCE" | "ROUTINE" | "RETURN_GREETING" | "ABSENCE_CALLOUT";
@@ -40,21 +40,24 @@ export interface AutonomyResult {
  * Helper to call Gemini across our active model chain with clean fallback.
  */
 async function callGeminiWithFallback(prompt: string, systemInstruction: string): Promise<string | null> {
-  const ai = getGenAIClient();
-  if (!ai) return null;
+  const clients = getGenAIClients();
+  if (clients.length === 0) return null;
 
   for (const modelName of CANDIDATE_MODELS) {
-    try {
-      const response = await ai.models.generateContent({
-        model: modelName,
-        contents: [{ role: "user", parts: [{ text: prompt }] }],
-        config: { systemInstruction },
-      });
-      if (response.text?.trim()) {
-        return response.text.trim();
+    for (let keyIdx = 0; keyIdx < clients.length; keyIdx++) {
+      const ai = clients[keyIdx];
+      try {
+        const response = await ai.models.generateContent({
+          model: modelName,
+          contents: [{ role: "user", parts: [{ text: prompt }] }],
+          config: { systemInstruction },
+        });
+        if (response.text?.trim()) {
+          return response.text.trim();
+        }
+      } catch {
+        console.warn(`Autonomy attempt with ${modelName} (key #${keyIdx + 1}) failed, rotating...`);
       }
-    } catch (err) {
-      console.warn(`Autonomy attempt with ${modelName} failed, trying next candidate...`);
     }
   }
   return null;

@@ -43,24 +43,49 @@ export const CANDIDATE_MODELS = [
   "gemini-3.5-flash",
 ];
 
+export function getGeminiApiKeys(): string[] {
+  const rawList: string[] = [];
+
+  if (process.env.GEMINI_API_KEYS) {
+    rawList.push(...process.env.GEMINI_API_KEYS.split(/[,;\r\n]+/));
+  }
+  if (process.env.GEMINI_API_KEY) rawList.push(process.env.GEMINI_API_KEY);
+  if (process.env.GOOGLE_API_KEY) rawList.push(process.env.GOOGLE_API_KEY);
+  for (let i = 2; i <= 5; i++) {
+    const k = process.env[`GEMINI_API_KEY_${i}`];
+    if (k) rawList.push(k);
+  }
+
+  const seen = new Set<string>();
+  const valid: string[] = [];
+  for (const raw of rawList) {
+    const k = raw.trim().replace(/^["']|["']$/g, "");
+    if (!k || k === "your-gemini-api-key-here" || seen.has(k)) continue;
+    seen.add(k);
+    valid.push(k);
+  }
+  return valid;
+}
+
+export function getGenAIClients(): GoogleGenAI[] {
+  const keys = getGeminiApiKeys();
+  const clients: GoogleGenAI[] = [];
+  for (const key of keys) {
+    try {
+      clients.push(new GoogleGenAI({ apiKey: key }));
+    } catch (err) {
+      console.error("Failed to initialize GoogleGenAI client:", err);
+    }
+  }
+  return clients;
+}
+
 export function getGenAIClient(): GoogleGenAI | null {
-  const apiKey =
-    process.env.GEMINI_API_KEY ||
-    process.env.GOOGLE_API_KEY ||
-    "";
-  if (!apiKey || apiKey.trim() === "" || apiKey === "your-gemini-api-key-here") {
-    return null;
-  }
-  try {
-    return new GoogleGenAI({ apiKey: apiKey.trim() });
-  } catch (err) {
-    console.error("Failed to initialize GoogleGenAI client:", err);
-    return null;
-  }
+  return getGenAIClients()[0] ?? null;
 }
 
 export function hasGeminiApiKey(): boolean {
-  return getGenAIClient() !== null;
+  return getGeminiApiKeys().length > 0;
 }
 
 /**
@@ -217,8 +242,8 @@ export async function evaluateSentimentWithGemini(
   message: string,
   context: SentimentPersonaContext
 ): Promise<MiddlewareEvaluation> {
-  const ai = getGenAIClient();
-  if (!ai) {
+  const clients = getGenAIClients();
+  if (clients.length === 0) {
     return heuristicSentimentEvaluation(message, context);
   }
 
@@ -262,55 +287,58 @@ USER MESSAGE: "${message}"
 `;
 
   for (const model of CANDIDATE_MODELS) {
-    try {
-      const response = await ai.models.generateContent({
-        model,
-        contents: prompt,
-        config: {
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              offense_tier: { type: Type.INTEGER },
-              triggered_topic: { type: Type.STRING, nullable: true },
-              triggered_quote: { type: Type.STRING, nullable: true },
-              cooldown_reason: { type: Type.STRING, nullable: true },
-              is_apology: { type: Type.BOOLEAN },
-              apology_sincerity: { type: Type.INTEGER },
-              friendship_delta: { type: Type.INTEGER },
-              sentiment_score: { type: Type.NUMBER },
-              is_banter: { type: Type.BOOLEAN },
-              is_malicious: { type: Type.BOOLEAN },
+    for (let keyIdx = 0; keyIdx < clients.length; keyIdx++) {
+      const ai = clients[keyIdx];
+      try {
+        const response = await ai.models.generateContent({
+          model,
+          contents: prompt,
+          config: {
+            responseMimeType: "application/json",
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                offense_tier: { type: Type.INTEGER },
+                triggered_topic: { type: Type.STRING, nullable: true },
+                triggered_quote: { type: Type.STRING, nullable: true },
+                cooldown_reason: { type: Type.STRING, nullable: true },
+                is_apology: { type: Type.BOOLEAN },
+                apology_sincerity: { type: Type.INTEGER },
+                friendship_delta: { type: Type.INTEGER },
+                sentiment_score: { type: Type.NUMBER },
+                is_banter: { type: Type.BOOLEAN },
+                is_malicious: { type: Type.BOOLEAN },
+              },
+              required: [
+                "offense_tier",
+                "is_apology",
+                "apology_sincerity",
+                "friendship_delta",
+                "sentiment_score",
+              ],
             },
-            required: [
-              "offense_tier",
-              "is_apology",
-              "apology_sincerity",
-              "friendship_delta",
-              "sentiment_score",
-            ],
           },
-        },
-      });
+        });
 
-      const text = response.text;
-      if (text) {
-        const parsed = JSON.parse(text);
-        return {
-          offense_tier: Number(parsed.offense_tier) || 0,
-          triggered_topic: parsed.triggered_topic ?? null,
-          triggered_quote: parsed.triggered_quote ?? null,
-          cooldown_reason: parsed.cooldown_reason ?? null,
-          is_apology: Boolean(parsed.is_apology),
-          apology_sincerity: Math.max(0, Math.min(100, Number(parsed.apology_sincerity) || 0)),
-          friendship_delta: Math.max(-5, Math.min(3, Number(parsed.friendship_delta) || 0)),
-          sentiment_score: Math.max(-1.0, Math.min(1.0, Number(parsed.sentiment_score) || 0.0)),
-          is_banter: Boolean(parsed.is_banter),
-          is_malicious: Boolean(parsed.is_malicious),
-        };
+        const text = response.text;
+        if (text) {
+          const parsed = JSON.parse(text);
+          return {
+            offense_tier: Number(parsed.offense_tier) || 0,
+            triggered_topic: parsed.triggered_topic ?? null,
+            triggered_quote: parsed.triggered_quote ?? null,
+            cooldown_reason: parsed.cooldown_reason ?? null,
+            is_apology: Boolean(parsed.is_apology),
+            apology_sincerity: Math.max(0, Math.min(100, Number(parsed.apology_sincerity) || 0)),
+            friendship_delta: Math.max(-5, Math.min(3, Number(parsed.friendship_delta) || 0)),
+            sentiment_score: Math.max(-1.0, Math.min(1.0, Number(parsed.sentiment_score) || 0.0)),
+            is_banter: Boolean(parsed.is_banter),
+            is_malicious: Boolean(parsed.is_malicious),
+          };
+        }
+      } catch {
+        console.warn(`Evaluation attempt with ${model} (key #${keyIdx + 1}) failed, rotating...`);
       }
-    } catch (e: any) {
-      console.warn(`Evaluation attempt with ${model} failed, trying next candidate...`);
     }
   }
 

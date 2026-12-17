@@ -1,5 +1,5 @@
 import { Type } from "@google/genai";
-import { getGenAIClient, CANDIDATE_MODELS, MiddlewareEvaluation } from "./sentiment";
+import { getGenAIClient, getGenAIClients, CANDIDATE_MODELS, MiddlewareEvaluation } from "./sentiment";
 import { BESTIE_SYSTEM_PROMPT } from "./bestiePrompt";
 
 /**
@@ -371,8 +371,8 @@ export async function generatePersonaResponse(params: {
 }): Promise<string> {
   const { message, history, context, evaluation, isLockedOut, rejectionReason, attachment } = params;
 
-  const ai = getGenAIClient();
-  if (!ai) {
+  const clients = getGenAIClients();
+  if (clients.length === 0) {
     if (isLockedOut) {
       return rejectionReason === "INSINCERE_APOLOGY"
         ? "nah that didn't sound real at all, give me a minute"
@@ -420,41 +420,17 @@ export async function generatePersonaResponse(params: {
   }
 
   for (const model of CANDIDATE_MODELS) {
-    try {
-      const configObj: Record<string, any> = {
-        systemInstruction: systemPrompt,
-        temperature: useSearch ? 0.7 : 1.0,
-        ...(useSearch ? { tools: [{ googleSearch: {} }] } : {}),
-        ...(!useSearch && !attachment ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
-      };
-
-      const response = await ai.models.generateContent({
-        model,
-        contents: [
-          ...chatHistoryFormatted,
-          {
-            role: "user",
-            parts: userParts,
-          },
-        ],
-        config: configObj,
-      });
-
-      if (response.text?.trim()) {
-        const raw = response.text.trim();
-        return useSearch ? raw : raw.replace(/\s*—\s*/g, ", ");
-      }
-    } catch (e: any) {
-      const status = e?.status || e?.code;
-      const errMsg = String(e?.message || "");
-      // If quota exceeded (429), unavailable (503), or missing (404), skip straight to next model
-      if (status === 429 || status === 503 || status === 404 || /429|quota|503|404/i.test(errMsg)) {
-        console.warn(`Model ${model} unavailable (${status || "err"}), switching to next fallback...`);
-        continue;
-      }
-      // Retry without tools / thinkingConfig while ALWAYS preserving userParts (including attachments!)
+    for (let keyIdx = 0; keyIdx < clients.length; keyIdx++) {
+      const ai = clients[keyIdx];
       try {
-        const fallbackRes = await ai.models.generateContent({
+        const configObj: Record<string, any> = {
+          systemInstruction: systemPrompt,
+          temperature: useSearch ? 0.7 : 1.0,
+          ...(useSearch ? { tools: [{ googleSearch: {} }] } : {}),
+          ...(!useSearch && !attachment ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
+        };
+
+        const response = await ai.models.generateContent({
           model,
           contents: [
             ...chatHistoryFormatted,
@@ -463,16 +439,41 @@ export async function generatePersonaResponse(params: {
               parts: userParts,
             },
           ],
-          config: {
-            systemInstruction: systemPrompt,
-            temperature: 0.9,
-          },
+          config: configObj,
         });
-        if (fallbackRes.text?.trim()) {
-          return fallbackRes.text.trim().replace(/\s*—\s*/g, ", ");
+
+        if (response.text?.trim()) {
+          const raw = response.text.trim();
+          return useSearch ? raw : raw.replace(/\s*—\s*/g, ", ");
         }
-      } catch (retryErr: any) {
-        console.warn(`Persona generation attempt with ${model} failed:`, retryErr?.message || e?.message);
+      } catch (e: any) {
+        const status = e?.status || e?.code;
+        const errMsg = String(e?.message || "");
+        if (status === 429 || status === 503 || status === 404 || /429|quota|503|404/i.test(errMsg)) {
+          console.warn(`Model ${model} (key #${keyIdx + 1}) unavailable (${status || "err"}), rotating...`);
+          continue;
+        }
+        try {
+          const fallbackRes = await ai.models.generateContent({
+            model,
+            contents: [
+              ...chatHistoryFormatted,
+              {
+                role: "user",
+                parts: userParts,
+              },
+            ],
+            config: {
+              systemInstruction: systemPrompt,
+              temperature: 0.9,
+            },
+          });
+          if (fallbackRes.text?.trim()) {
+            return fallbackRes.text.trim().replace(/\s*—\s*/g, ", ");
+          }
+        } catch (retryErr: any) {
+          console.warn(`Persona generation attempt with ${model} (key #${keyIdx + 1}) failed:`, retryErr?.message || e?.message);
+        }
       }
     }
   }
@@ -494,8 +495,8 @@ export async function* generatePersonaResponseStream(params: {
 }): AsyncGenerator<string, void, unknown> {
   const { message, history, context, evaluation, isLockedOut, rejectionReason } = params;
 
-  const ai = getGenAIClient();
-  if (!ai) {
+  const clients = getGenAIClients();
+  if (clients.length === 0) {
     if (isLockedOut) {
       yield rejectionReason === "INSINCERE_APOLOGY"
         ? "nah that didn't sound real at all, give me a minute"
@@ -519,61 +520,64 @@ export async function* generatePersonaResponseStream(params: {
   const useSearch = needsLiveWebSearch(message);
 
   for (const model of CANDIDATE_MODELS) {
-    try {
-      const configObj: Record<string, any> = {
-        systemInstruction: systemPrompt,
-        temperature: useSearch ? 0.7 : 1.0,
-        ...(useSearch ? { tools: [{ googleSearch: {} }] } : {}),
-        ...(!useSearch ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
-      };
-
-      const stream = await ai.models.generateContentStream({
-        model,
-        contents: [
-          ...chatHistoryFormatted,
-          { role: "user", parts: [{ text: message }] },
-        ],
-        config: configObj,
-      });
-
-      let emitted = false;
-      for await (const chunk of stream) {
-        const text = chunk.text;
-        if (text) {
-          emitted = true;
-          yield useSearch ? text : text.replace(/\s*—\s*/g, ", ");
-        }
-      }
-      if (emitted) return;
-    } catch (e: any) {
-      const status = e?.status || e?.code;
-      const errMsg = String(e?.message || "");
-      if (status === 429 || status === 503 || status === 404 || /429|quota|503|404/i.test(errMsg)) {
-        console.warn(`Streaming model ${model} unavailable (${status || "err"}), switching to next fallback...`);
-        continue;
-      }
+    for (let keyIdx = 0; keyIdx < clients.length; keyIdx++) {
+      const ai = clients[keyIdx];
       try {
-        const fallbackStream = await ai.models.generateContentStream({
+        const configObj: Record<string, any> = {
+          systemInstruction: systemPrompt,
+          temperature: useSearch ? 0.7 : 1.0,
+          ...(useSearch ? { tools: [{ googleSearch: {} }] } : {}),
+          ...(!useSearch ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
+        };
+
+        const stream = await ai.models.generateContentStream({
           model,
           contents: [
             ...chatHistoryFormatted,
             { role: "user", parts: [{ text: message }] },
           ],
-          config: {
-            systemInstruction: systemPrompt,
-            temperature: 0.9,
-          },
+          config: configObj,
         });
-        let emittedFallback = false;
-        for await (const chunk of fallbackStream) {
-          if (chunk.text) {
-            emittedFallback = true;
-            yield chunk.text;
+
+        let emitted = false;
+        for await (const chunk of stream) {
+          const text = chunk.text;
+          if (text) {
+            emitted = true;
+            yield useSearch ? text : text.replace(/\s*—\s*/g, ", ");
           }
         }
-        if (emittedFallback) return;
-      } catch {
-        console.warn(`Streaming attempt with ${model} failed, trying next candidate...`);
+        if (emitted) return;
+      } catch (e: any) {
+        const status = e?.status || e?.code;
+        const errMsg = String(e?.message || "");
+        if (status === 429 || status === 503 || status === 404 || /429|quota|503|404/i.test(errMsg)) {
+          console.warn(`Streaming model ${model} (key #${keyIdx + 1}) unavailable (${status || "err"}), rotating...`);
+          continue;
+        }
+        try {
+          const fallbackStream = await ai.models.generateContentStream({
+            model,
+            contents: [
+              ...chatHistoryFormatted,
+              { role: "user", parts: [{ text: message }] },
+            ],
+            config: {
+              systemInstruction: systemPrompt,
+              temperature: 0.9,
+            },
+          });
+          let emittedFallback = false;
+          for await (const chunk of fallbackStream) {
+            if (chunk.text) {
+              emittedFallback = true;
+              yield chunk.text;
+            }
+          }
+          if (emittedFallback) return;
+        } catch {
+          console.warn(`Streaming attempt with ${model} (key #${keyIdx + 1}) failed, rotating...`);
+        }
       }
     }
   }
