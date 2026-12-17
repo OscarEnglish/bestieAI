@@ -19,9 +19,11 @@ import {
   UserCircle2,
   ImagePlus,
   History,
+  Download,
 } from "lucide-react";
 import { CHAT_THEMES, ChatThemeId } from "./themes";
 import { AI_AVATARS, AiAvatarId } from "./avatars";
+import { APP_VERSION, APP_NAME, APP_BRAND } from "@/lib/version";
 
 export interface PersonaInfo {
   id: string;
@@ -100,9 +102,29 @@ export function ChatHeader({
 }: ChatHeaderProps) {
   const router = useRouter();
   const [showMenu, setShowMenu] = useState(false);
+  const [updateCheckMsg, setUpdateCheckMsg] = useState<string | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
   const isAngry = mood === "ANGRY";
   const theme = CHAT_THEMES[themeId] || CHAT_THEMES.midnight;
+
+  const handleManualUpdateCheck = async () => {
+    try {
+      setCheckingUpdate(true);
+      setUpdateCheckMsg(null);
+      const res = await fetch(`/api/version?t=${Date.now()}`, { cache: "no-store" });
+      const data = await res.json();
+      if (data?.version && data.version !== APP_VERSION) {
+        window.location.reload();
+      } else {
+        setUpdateCheckMsg(`Up to date (v${APP_VERSION})`);
+      }
+    } catch {
+      setUpdateCheckMsg("Could not check updates");
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
 
   useEffect(() => {
     if (!showMenu) return;
@@ -496,6 +518,28 @@ export function ChatHeader({
                 </button>
               </>
             )}
+
+            {/* Check for Updates & Version */}
+            <div className="border-t border-[#2a3942] mt-1 pt-1">
+              <button
+                type="button"
+                onClick={handleManualUpdateCheck}
+                disabled={checkingUpdate}
+                className="w-full px-3 py-2 text-left text-xs text-[#e9edef] hover:bg-[#111b21] flex items-center justify-between transition-colors disabled:opacity-50"
+              >
+                <span className="flex items-center gap-2.5">
+                  <Download className="w-4 h-4 text-emerald-400" />
+                  <span>{checkingUpdate ? "Checking..." : "Check for updates"}</span>
+                </span>
+                <span className="text-[10px] font-mono text-zinc-400">v{APP_VERSION}</span>
+              </button>
+              {updateCheckMsg && (
+                <div className="px-3 pb-1.5 text-[10px] text-emerald-400">{updateCheckMsg}</div>
+              )}
+              <div className="px-3 pb-1.5 text-[10px] text-[#8696a0]">
+                {APP_NAME} · v{APP_VERSION} • Built by {APP_BRAND}
+              </div>
+            </div>
 
             {/* Logout */}
             <button

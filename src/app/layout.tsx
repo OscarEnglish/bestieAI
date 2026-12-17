@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import "./globals.css";
+import { UpdatePrompt } from "@/components/UpdatePrompt";
 
 export const metadata: Metadata = {
   title: "Bestie AI - Emotionally Adaptive AI Companion",
@@ -35,6 +36,7 @@ export default function RootLayout({
     <html lang="en">
       <body className="min-h-screen bg-slate-950 text-slate-100 antialiased">
         {children}
+        <UpdatePrompt />
       </body>
     </html>
   );
