@@ -4,109 +4,310 @@ import { getGenAIClient, CANDIDATE_MODELS } from "./sentiment";
 import { Type } from "@google/genai";
 
 /**
- * Sector 2 — The Brain: Bidirectional Memory (Learn & Unlearn)
- * Automatically extracts long-term user facts, routines, preferences, inside jokes, and quirks,
- * and detects contradictions to unlearn or overwrite outdated facts.
+ * Phase 2 — Advanced Conversational Memory Extraction & Update Engine
+ *
+ * Categories:
+ * - PROFILE: User's name, preferred address, interests, hobbies, background shared explicitly
+ * - GOAL: Academic, career, personal, and business goals
+ * - PROJECT: Ongoing projects, progress, decisions, challenges, unfinished tasks
+ * - EPISODIC: Significant experiences, events, and discussions worth recalling later
+ * - PREFERENCE: How the user prefers BestieAI to communicate, explain, or interact
+ * - CONTEXTUAL: Temporary or conversation-specific details (scoped to sourceConversationId)
+ *
+ * Certainty levels:
+ * - CONFIRMED: Explicitly stated fact or confirmed preference
+ * - ASPIRATION: Future ambition / hypothetical interest ("might become a filmmaker someday")
+ * - OBSERVATION: Pattern observed across repeated turns (retains appropriate uncertainty)
  */
 
+export type StructuredMemoryCategory =
+  | "PROFILE"
+  | "GOAL"
+  | "PROJECT"
+  | "EPISODIC"
+  | "PREFERENCE"
+  | "CONTEXTUAL";
+
+export type MemoryCertainty = "CONFIRMED" | "ASPIRATION" | "OBSERVATION";
+
 export interface ExtractedMemoryItem {
-  category: "ROUTINE" | "PREFERENCE" | "INSIDE_JOKE" | "QUIRK";
+  category: StructuredMemoryCategory;
   fact: string;
+  certainty: MemoryCertainty;
+  importance: number; // 1-5
+  keywords: string[];
   confidence: number;
+}
+
+export interface UpdatedMemoryItem {
+  id: string;
+  new_fact: string;
+  category?: StructuredMemoryCategory;
+  certainty?: MemoryCertainty;
+  importance?: number;
+  keywords?: string[];
 }
 
 export interface MemoryExtractionResult {
   new_memories: ExtractedMemoryItem[];
-  contradicted_ids_to_remove: string[];
+  updated_memories: UpdatedMemoryItem[];
+  superseded_ids: string[];
+}
+
+const STOP_WORDS = new Set([
+  "the", "and", "for", "that", "this", "with", "from", "have", "been", "they",
+  "them", "their", "what", "when", "where", "which", "about", "into", "just",
+  "really", "very", "some", "more", "most", "much", "also", "like", "user",
+  "wants", "prefers", "currently", "planning", "working", "learning", "said",
+  "told", "bestie", "there", "here", "would", "could", "should", "will", "your",
+]);
+
+/**
+ * Hard privacy filter: never store passwords, API keys, tokens, OTPs, PINs, or payment card numbers.
+ */
+export function containsSensitiveCredential(text: string): boolean {
+  const clean = text.trim();
+  if (!clean) return false;
+  return (
+    /\b(password|passcode|pin\s*(?:is|code)|secret\s*key|api\s*key|access\s*token|refresh\s*token|otp\s*(?:is|code)|cvv|bvn|ssn|social\s*security)\b/i.test(
+      clean
+    ) ||
+    /\b(AIzaSy[A-Za-z0-9_-]{10,}|sk-[A-Za-z0-9_-]{12,}|eyJ[A-Za-z0-9_-]{15,})\b/.test(clean) ||
+    /\b(?:\d[ -]*?){13,16}\b/.test(clean)
+  );
 }
 
 /**
- * Heuristic fallback memory extractor when offline or Gemini is unavailable.
+ * Extracts normalized keyword tokens from a fact string for fast relevance scoring.
+ */
+export function extractKeywordsFromText(text: string, extra: string[] = []): string {
+  const combined = [text, ...extra].join(" ").toLowerCase();
+  const tokens = combined
+    .replace(/[^a-z0-9\s-]/g, " ")
+    .split(/\s+/)
+    .filter((w) => w.length >= 3 && !STOP_WORDS.has(w));
+  return Array.from(new Set(tokens)).slice(0, 14).join(",");
+}
+
+function tokenOverlapRatio(a: string, b: string): number {
+  const setA = new Set(
+    a
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, " ")
+      .split(/\s+/)
+      .filter((w) => w.length >= 3 && !STOP_WORDS.has(w))
+  );
+  const setB = new Set(
+    b
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, " ")
+      .split(/\s+/)
+      .filter((w) => w.length >= 3 && !STOP_WORDS.has(w))
+  );
+  if (setA.size === 0 || setB.size === 0) return 0;
+  let shared = 0;
+  for (const w of setA) {
+    if (setB.has(w)) shared++;
+  }
+  return shared / Math.min(setA.size, setB.size);
+}
+
+/**
+ * Heuristic fallback memory extractor when Gemini is unavailable or rate-limited.
+ * Strictly extracts only explicitly shared facts — never fabricates or guesses.
  */
 export function heuristicMemoryExtractor(
   userMessage: string,
   existingMemories: Array<{ id: string; category: string; fact: string }>
 ): MemoryExtractionResult {
-  const lower = userMessage.toLowerCase();
+  const clean = userMessage.trim();
+  const lower = clean.toLowerCase();
   const new_memories: ExtractedMemoryItem[] = [];
-  const contradicted_ids_to_remove: string[] = [];
+  const updated_memories: UpdatedMemoryItem[] = [];
+  const superseded_ids: string[] = [];
 
-  // 1. Preference detection
-  if (lower.includes("i love ") || lower.includes("i like ") || lower.includes("my favorite ")) {
-    const match = userMessage.match(/(?:i love|i like|my favorite)\s+([^.,!?]+)/i);
-    if (match && match[1]) {
-      new_memories.push({
-        category: "PREFERENCE",
-        fact: `Likes ${match[1].trim()}`,
-        confidence: 0.9,
-      });
-    }
+  if (!clean || containsSensitiveCredential(clean)) {
+    return { new_memories, updated_memories, superseded_ids };
   }
 
-  // 2. Routine detection
-  if (
-    lower.includes("every day") ||
-    lower.includes("every morning") ||
-    lower.includes("i usually") ||
-    lower.includes("i work as")
-  ) {
-    const match = userMessage.match(/(?:every day|every morning|i usually|i work as)\s+([^.,!?]+)/i);
-    if (match && match[1]) {
-      new_memories.push({
-        category: "ROUTINE",
-        fact: match[0].trim(),
-        confidence: 0.85,
-      });
-    }
+  // Ignore obvious jokes/sarcasm/hypotheticals
+  if (/\b(just kidding|jk|sarcasm|hypothetically|imagine if)\b/i.test(lower)) {
+    return { new_memories, updated_memories, superseded_ids };
   }
 
-  // 3. Nickname or inside joke
-  if (lower.includes("call me ") || lower.includes("my nickname is ")) {
-    const match = userMessage.match(/(?:call me|my nickname is)\s+([A-Za-z0-9_-]+)/i);
-    if (match && match[1]) {
+  // 1. User's preferred name
+  const nameMatch = clean.match(
+    /(?:my name is|call me|i go by|i'm called)\s+([A-Za-z][A-Za-z0-9_-]{1,24})/i
+  );
+  if (nameMatch && nameMatch[1]) {
+    const nameVal = nameMatch[1].trim();
+    const fact = `User's preferred name is ${nameVal}`;
+    const existingName = existingMemories.find(
+      (m) => m.category === "PROFILE" && /preferred name|name is/i.test(m.fact)
+    );
+    if (existingName) {
+      updated_memories.push({
+        id: existingName.id,
+        new_fact: fact,
+        category: "PROFILE",
+        certainty: "CONFIRMED",
+        importance: 5,
+        keywords: ["name", nameVal.toLowerCase()],
+      });
+    } else {
       new_memories.push({
-        category: "INSIDE_JOKE",
-        fact: `Prefers to be called nickname '${match[1].trim()}'`,
+        category: "PROFILE",
+        fact,
+        certainty: "CONFIRMED",
+        importance: 5,
+        keywords: ["name", nameVal.toLowerCase()],
         confidence: 0.95,
       });
     }
   }
 
-  // 4. Contradiction / Unlearning detection (e.g. "I don't like coffee anymore", "I stopped doing X")
-  for (const m of existingMemories) {
-    const factKeywords = m.fact.toLowerCase().split(/\s+/).filter((w) => w.length > 4);
-    for (const kw of factKeywords) {
-      if (
-        (lower.includes("don't like " + kw) ||
-          lower.includes("hate " + kw) ||
-          lower.includes("stopped " + kw) ||
-          lower.includes("no longer " + kw) ||
-          lower.includes("quit " + kw)) &&
-        !contradicted_ids_to_remove.includes(m.id)
-      ) {
-        contradicted_ids_to_remove.push(m.id);
+  // 2. Goal change / update detection (e.g. "I changed my mind, I'm now focusing on cybersecurity")
+  const goalChangeMatch = clean.match(
+    /(?:now focusing on|switched to|focusing on|instead i(?:'m| am) (?:doing|studying|pursuing)|changed my mind[^a-z]+(?:to|on)?\s*(?:i'm|i am)?\s*(?:now)?\s*(?:focusing on|studying|doing)?)\s+([^.,!?\n]{3,90})/i
+  );
+  if (goalChangeMatch && goalChangeMatch[1]) {
+    const newFocus = goalChangeMatch[1].replace(/^(?:i'm|i am|now|to|on)\s+/i, "").trim();
+    const existingGoal = existingMemories.find((m) => m.category === "GOAL");
+    const fact = `Currently focusing on ${newFocus}`;
+    if (existingGoal) {
+      updated_memories.push({
+        id: existingGoal.id,
+        new_fact: fact,
+        category: "GOAL",
+        certainty: "CONFIRMED",
+        importance: 5,
+        keywords: extractKeywordsFromText(fact).split(",").filter(Boolean),
+      });
+    } else {
+      new_memories.push({
+        category: "GOAL",
+        fact,
+        certainty: "CONFIRMED",
+        importance: 5,
+        keywords: extractKeywordsFromText(fact).split(",").filter(Boolean),
+        confidence: 0.9,
+      });
+    }
+  } else {
+    // 3. New Goal / Aspiration detection
+    const aspirationMatch = clean.match(
+      /(?:i might become|someday i want to|maybe one day i'll|i hope to become)\s+([^.,!?\n]{3,90})/i
+    );
+    if (aspirationMatch && aspirationMatch[1]) {
+      const fact = `Aspires to ${aspirationMatch[1].trim()}`;
+      new_memories.push({
+        category: "GOAL",
+        fact,
+        certainty: "ASPIRATION",
+        importance: 3,
+        keywords: extractKeywordsFromText(fact).split(",").filter(Boolean),
+        confidence: 0.8,
+      });
+    } else {
+      const goalMatch = clean.match(
+        /(?:i'm planning to study|planning to study|my goal is to|i want to study|i'm studying)\s+([^.,!?\n]{3,90})/i
+      );
+      if (goalMatch && goalMatch[1]) {
+        const fact = `Planning to study / pursue ${goalMatch[1].trim()}`;
+        new_memories.push({
+          category: "GOAL",
+          fact,
+          certainty: "CONFIRMED",
+          importance: 4,
+          keywords: extractKeywordsFromText(fact).split(",").filter(Boolean),
+          confidence: 0.9,
+        });
       }
     }
   }
 
-  return { new_memories, contradicted_ids_to_remove };
+  // 4. Project detection
+  const projectMatch = clean.match(
+    /(?:working on a project|building a|launching a|starting a|my project is)\s+([^.,!?\n]{3,100})/i
+  );
+  if (projectMatch && projectMatch[1]) {
+    const fact = `Working on ${projectMatch[1].trim()}`;
+    new_memories.push({
+      category: "PROJECT",
+      fact,
+      certainty: "CONFIRMED",
+      importance: 4,
+      keywords: extractKeywordsFromText(fact, ["project", "launch"]).split(",").filter(Boolean),
+      confidence: 0.9,
+    });
+  }
+
+  // 5. Communication preference detection
+  const commPrefMatch = clean.match(
+    /(?:i prefer|please keep|give me)\s+(short[^.,!?\n]{0,60}|direct[^.,!?\n]{0,60}|brief[^.,!?\n]{0,60}|detailed[^.,!?\n]{0,60})/i
+  );
+  if (commPrefMatch && commPrefMatch[1]) {
+    const fact = `Prefers ${commPrefMatch[1].trim()} responses`;
+    new_memories.push({
+      category: "PREFERENCE",
+      fact,
+      certainty: "CONFIRMED",
+      importance: 5,
+      keywords: ["communication", "style", ...extractKeywordsFromText(fact).split(",").filter(Boolean)],
+      confidence: 0.95,
+    });
+  } else if (lower.includes("i love ") || lower.includes("i like ") || lower.includes("my favorite ")) {
+    const match = clean.match(/(?:i love|i like|my favorite)\s+([^.,!?\n]{2,80})/i);
+    if (match && match[1]) {
+      const fact = `Likes ${match[1].trim()}`;
+      new_memories.push({
+        category: "PREFERENCE",
+        fact,
+        certainty: "CONFIRMED",
+        importance: 3,
+        keywords: extractKeywordsFromText(fact).split(",").filter(Boolean),
+        confidence: 0.88,
+      });
+    }
+  }
+
+  return { new_memories, updated_memories, superseded_ids };
 }
 
 /**
- * Bidirectional Memory Extractor (Learn & Unlearn):
- * Analyzes conversation in background to extract new facts and overwrite contradictory older facts.
+ * Intelligent Memory Extraction & Update Engine:
+ * - Respects user.memoryEnabled privacy toggle
+ * - Extracts structured memories across 6 categories with certainty & importance
+ * - Updates existing memories cleanly (preserving previousFact) instead of duplicating
+ * - Ignores fleeting states, jokes, sarcasm, hypotheticals, and sensitive credentials
  */
 export async function syncUserMemories(params: {
   userId: string;
   userMessage: string;
   assistantReply: string;
+  conversationId?: string | null;
 }): Promise<void> {
-  const { userId, userMessage, assistantReply } = params;
+  const { userId, userMessage, assistantReply, conversationId } = params;
 
-  // Fetch current user memories
+  if (!userMessage?.trim() || containsSensitiveCredential(userMessage)) {
+    return;
+  }
+
+  // Check user's privacy setting
+  const userSettings = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { memoryEnabled: true },
+  });
+  if (userSettings && userSettings.memoryEnabled === false) {
+    return;
+  }
+
+  // Fetch active user memories only
   const existingMemories = await prisma.userMemory.findMany({
-    where: { userId },
-    select: { id: true, category: true, fact: true },
+    where: { userId, status: "ACTIVE" },
+    orderBy: { updatedAt: "desc" },
+    take: 40,
+    select: { id: true, category: true, fact: true, certainty: true, importance: true },
   });
 
   const ai = getGenAIClient();
@@ -116,33 +317,43 @@ export async function syncUserMemories(params: {
     result = heuristicMemoryExtractor(userMessage, existingMemories);
   } else {
     try {
-      const prompt = `
-You are the Bidirectional Memory Extraction Engine for Bestie AI.
-Your job is to analyze the user's latest statement in context, extract long-term facts, and detect any contradictions with previous memories.
+      const prompt = `You are the Advanced Conversational Memory Engine for BestieAI.
+Analyze the user's latest message and extract ONLY genuinely useful, explicitly disclosed long-term information.
 
-### EXISTING USER MEMORIES
+### STRICT PRIVACY & ACCURACY RULES (CRITICAL)
+1. NEVER fabricate, guess, or assume hobbies, goals, preferences, or traits the user did not actually disclose.
+2. NEVER store passwords, PINs, API keys, tokens, OTPs, or financial/security credentials.
+3. IGNORE temporary momentary states ("I'm hungry right now", "just woke up"), jokes, sarcasm, or pure hypotheticals.
+4. Distinguish certainty accurately:
+   - "CONFIRMED": explicitly stated fact, name, active project, or clear preference ("I've been learning video editing", "I prefer short direct answers").
+   - "ASPIRATION": uncertain future dream/intention ("I might become a professional filmmaker someday").
+   - "OBSERVATION": subtle recurring pattern that is not yet explicitly confirmed.
+5. Categories allowed:
+   - PROFILE: preferred name, interests, hobbies, personal background explicitly shared
+   - GOAL: academic, career, personal, or business goals
+   - PROJECT: ongoing projects, builds, business launches, decisions, challenges, unfinished tasks
+   - EPISODIC: significant life events, milestones, or notable experiences shared
+   - PREFERENCE: how they want BestieAI to communicate/respond/explain, or strong personal likes/dislikes
+   - CONTEXTUAL: short-term topic detail relevant mainly to this conversation
+6. UPDATES OVER DUPLICATES:
+   - If the user updates a previous goal, project, or preference (e.g. previously "Planning to study software engineering" -> now "Focusing on cybersecurity"), put it in updated_memories with the existing memory's ID so the old fact is cleanly replaced!
+   - If an old memory is now completely untrue/cancelled and not replaced, put its ID in superseded_ids.
+   - If nothing worth remembering was shared in this turn, return empty arrays.
+
+### EXISTING ACTIVE MEMORIES
 ${
   existingMemories.length === 0
-    ? "(No previous memories stored)"
+    ? "(None stored yet)"
     : existingMemories
-        .map((m) => `ID: [${m.id}] Category: [${m.category}] Fact: "${m.fact}"`)
+        .map((m) => `ID: [${m.id}] [${m.category} | ${m.certainty}] "${m.fact}"`)
         .join("\n")
 }
 
-### LATEST CONVERSATION TURN
+### LATEST TURN
 User: "${userMessage}"
-AI: "${assistantReply}"
+Assistant: "${assistantReply}"
 
-### EXTRACTION GOALS
-1. new_memories:
-   - Extract permanent or personal facts: routines, preferences, nicknames, quirks, hobbies, or inside jokes.
-   - Ignore fleeting or momentary states (e.g., "I'm eating soup right now" -> ignore; "I love tomato soup" -> extract).
-   - Categories allowed: ROUTINE, PREFERENCE, INSIDE_JOKE, QUIRK.
-2. contradicted_ids_to_remove:
-   - If the user's new statement directly CONTRADICTS an older memory (e.g. previously "Loves coffee", but user now says "I quit coffee and hate it"), provide the ID of the old memory to delete/unlearn.
-
-Return clean JSON matching the schema.
-`;
+Return valid JSON matching the schema.`;
 
       let extractedText: string | undefined;
 
@@ -152,6 +363,7 @@ Return clean JSON matching the schema.
             model,
             contents: prompt,
             config: {
+              temperature: 0.1,
               responseMimeType: "application/json",
               responseSchema: {
                 type: Type.OBJECT,
@@ -163,20 +375,53 @@ Return clean JSON matching the schema.
                       properties: {
                         category: {
                           type: Type.STRING,
-                          enum: ["ROUTINE", "PREFERENCE", "INSIDE_JOKE", "QUIRK"],
+                          enum: ["PROFILE", "GOAL", "PROJECT", "EPISODIC", "PREFERENCE", "CONTEXTUAL"],
                         },
                         fact: { type: Type.STRING },
+                        certainty: {
+                          type: Type.STRING,
+                          enum: ["CONFIRMED", "ASPIRATION", "OBSERVATION"],
+                        },
+                        importance: { type: Type.NUMBER },
+                        keywords: {
+                          type: Type.ARRAY,
+                          items: { type: Type.STRING },
+                        },
                         confidence: { type: Type.NUMBER },
                       },
-                      required: ["category", "fact", "confidence"],
+                      required: ["category", "fact", "certainty", "importance", "keywords", "confidence"],
                     },
                   },
-                  contradicted_ids_to_remove: {
+                  updated_memories: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        id: { type: Type.STRING },
+                        new_fact: { type: Type.STRING },
+                        category: {
+                          type: Type.STRING,
+                          enum: ["PROFILE", "GOAL", "PROJECT", "EPISODIC", "PREFERENCE", "CONTEXTUAL"],
+                        },
+                        certainty: {
+                          type: Type.STRING,
+                          enum: ["CONFIRMED", "ASPIRATION", "OBSERVATION"],
+                        },
+                        importance: { type: Type.NUMBER },
+                        keywords: {
+                          type: Type.ARRAY,
+                          items: { type: Type.STRING },
+                        },
+                      },
+                      required: ["id", "new_fact"],
+                    },
+                  },
+                  superseded_ids: {
                     type: Type.ARRAY,
                     items: { type: Type.STRING },
                   },
                 },
-                required: ["new_memories", "contradicted_ids_to_remove"],
+                required: ["new_memories", "updated_memories", "superseded_ids"],
               },
             },
           });
@@ -186,7 +431,8 @@ Return clean JSON matching the schema.
             break;
           }
         } catch (err: any) {
-          // Try next candidate
+          const status = err?.status || err?.code;
+          if (status === 429 || status === 503 || status === 404) continue;
         }
       }
 
@@ -195,66 +441,132 @@ Return clean JSON matching the schema.
       } else {
         result = heuristicMemoryExtractor(userMessage, existingMemories);
       }
-    } catch (e) {
+    } catch {
       result = heuristicMemoryExtractor(userMessage, existingMemories);
     }
   }
 
-  // 1. Unlearn / Delete Contradicted Memories
-  if (result.contradicted_ids_to_remove?.length > 0) {
-    await prisma.userMemory.deleteMany({
+  // 1. Mark superseded memories (preserves history in DB while excluding from active retrieval)
+  if (Array.isArray(result.superseded_ids) && result.superseded_ids.length > 0) {
+    await prisma.userMemory.updateMany({
       where: {
-        id: { in: result.contradicted_ids_to_remove },
+        id: { in: result.superseded_ids },
         userId,
       },
+      data: { status: "SUPERSEDED" },
     });
-    console.log(`🧠 Unlearned ${result.contradicted_ids_to_remove.length} contradicted memories.`);
   }
 
-  // 2. Learn / Insert New Memories (deduplicating against existing)
-  if (result.new_memories?.length > 0) {
-    for (const mem of result.new_memories) {
-      if (!mem.fact || mem.fact.trim().length < 4) continue;
+  // 2. Apply in-place updates (preserving previousFact for historical context)
+  if (Array.isArray(result.updated_memories) && result.updated_memories.length > 0) {
+    for (const upd of result.updated_memories) {
+      const cleanNewFact = (upd.new_fact || "").trim();
+      if (!upd.id || cleanNewFact.length < 4 || containsSensitiveCredential(cleanNewFact)) continue;
 
-      const alreadyExists = existingMemories.some(
-        (ex) => ex.fact.toLowerCase() === mem.fact.toLowerCase()
+      const existing = existingMemories.find((m) => m.id === upd.id);
+      if (!existing) continue;
+
+      const cat = upd.category
+        ? MemoryCategory[upd.category as keyof typeof MemoryCategory] || undefined
+        : undefined;
+      const keywords = extractKeywordsFromText(cleanNewFact, upd.keywords || []);
+
+      await prisma.userMemory.updateMany({
+        where: { id: upd.id, userId },
+        data: {
+          fact: cleanNewFact,
+          previousFact: existing.fact !== cleanNewFact ? existing.fact : undefined,
+          ...(cat ? { category: cat } : {}),
+          ...(upd.certainty ? { certainty: upd.certainty } : {}),
+          ...(typeof upd.importance === "number"
+            ? { importance: Math.max(1, Math.min(5, Math.round(upd.importance))) }
+            : {}),
+          keywords,
+          status: "ACTIVE",
+        },
+      });
+    }
+  }
+
+  // 3. Insert new memories (with semantic deduplication & privacy check)
+  if (Array.isArray(result.new_memories) && result.new_memories.length > 0) {
+    for (const mem of result.new_memories) {
+      const cleanFact = (mem.fact || "").trim();
+      if (cleanFact.length < 4 || containsSensitiveCredential(cleanFact)) continue;
+
+      // Check for exact or semantic overlap duplicate in same category (update instead of duplicating!)
+      const nearMatch = existingMemories.find(
+        (ex) =>
+          ex.fact.toLowerCase() === cleanFact.toLowerCase() ||
+          (ex.category === mem.category && tokenOverlapRatio(ex.fact, cleanFact) >= 0.55)
       );
 
-      if (!alreadyExists) {
-        const cat =
-          MemoryCategory[mem.category as keyof typeof MemoryCategory] ||
-          MemoryCategory.PREFERENCE;
+      const cat =
+        MemoryCategory[mem.category as keyof typeof MemoryCategory] || MemoryCategory.PREFERENCE;
+      const certainty: MemoryCertainty =
+        mem.certainty === "ASPIRATION" || mem.certainty === "OBSERVATION"
+          ? mem.certainty
+          : "CONFIRMED";
+      const importance = Math.max(1, Math.min(5, Math.round(mem.importance || 3)));
+      const keywords = extractKeywordsFromText(cleanFact, mem.keywords || []);
 
-        await prisma.userMemory.create({
-          data: {
-            userId,
-            category: cat,
-            fact: mem.fact.trim(),
-            confidence: Math.max(0.1, Math.min(1.0, mem.confidence || 0.9)),
-          },
-        });
-        console.log(`🧠 Learned New Memory [${cat}]: "${mem.fact}"`);
+      if (nearMatch) {
+        if (nearMatch.fact.toLowerCase() !== cleanFact.toLowerCase()) {
+          await prisma.userMemory.updateMany({
+            where: { id: nearMatch.id, userId },
+            data: {
+              fact: cleanFact,
+              previousFact: nearMatch.fact,
+              certainty,
+              importance,
+              keywords,
+            },
+          });
+        }
+        continue;
       }
+
+      const created = await prisma.userMemory.create({
+        data: {
+          userId,
+          category: cat,
+          fact: cleanFact,
+          certainty,
+          status: "ACTIVE",
+          importance,
+          keywords,
+          sourceConversationId: cat === MemoryCategory.CONTEXTUAL ? conversationId || null : null,
+          confidence: Math.max(0.1, Math.min(1.0, mem.confidence || 0.9)),
+        },
+      });
+      existingMemories.push({
+        id: created.id,
+        category: created.category,
+        fact: created.fact,
+        certainty: created.certainty,
+        importance: created.importance,
+      });
     }
   }
 }
 
 /**
- * Re-export with backward compatibility signature for existing calls.
+ * Backward-compatible entrypoint used by brain/index.ts.
  */
 export async function extractAndSyncMemories(params: {
   prisma?: any;
   userId: string;
   userMessage: string;
   assistantReply: string;
+  conversationId?: string | null;
 }) {
   await syncUserMemories({
     userId: params.userId,
     userMessage: params.userMessage,
     assistantReply: params.assistantReply,
+    conversationId: params.conversationId,
   });
 
-  // Update per-user texting style summary in background
   await updateUserStyleProfile(params.userId, params.userMessage);
 }
 
@@ -266,8 +578,9 @@ export async function updateUserStyleProfile(userId: string, latestMessage: stri
   try {
     const user = await prisma.user.findUnique({
       where: { id: userId },
-      select: { styleSummary: true },
+      select: { styleSummary: true, memoryEnabled: true },
     });
+    if (user && user.memoryEnabled === false) return;
 
     const recentUserMsgs = await prisma.message.findMany({
       where: { userId, role: "user" },
@@ -277,7 +590,6 @@ export async function updateUserStyleProfile(userId: string, latestMessage: stri
     });
 
     if (recentUserMsgs.length < 2) return;
-    // Update on message 2, 5, 10, or every 5th message so it stays fresh without burning quota
     if (recentUserMsgs.length > 3 && recentUserMsgs.length % 4 !== 0) return;
 
     const ai = getGenAIClient();
@@ -290,8 +602,7 @@ export async function updateUserStyleProfile(userId: string, latestMessage: stri
       .slice(-10)
       .join("\n- ");
 
-    const prompt = `Summarize this user's texting style in 1-2 short sentences (max 45 words) so their AI bestie can match their vibe:
-- Mention message length, slang/language (e.g. Nigerian Pidgin, casual English, lowercase), emoji usage, and how they greet/end chats.
+    const prompt = `Summarize ONLY this user's observable texting style in 1-2 short sentences (max 45 words) so their AI bestie can match their vibe. Do not invent traits not visible in their texts.
 - Current summary: "${user?.styleSummary || "(none yet)"}"
 - Recent user texts:
 - ${sampleTexts}`;

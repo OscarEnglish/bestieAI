@@ -25,8 +25,13 @@ enum FlagColor {
 }
 
 enum MemoryCategory {
-  ROUTINE
+  PROFILE
+  GOAL
+  PROJECT
+  EPISODIC
   PREFERENCE
+  CONTEXTUAL
+  ROUTINE
   INSIDE_JOKE
   QUIRK
 }
@@ -40,6 +45,7 @@ model User {
   avatarUrl              String?             // User's current profile picture (compressed data URL)
   previousAvatarUrl      String?             // Previous profile picture for AI comparison
   onboardedPersonaChoice Boolean             @default(false) // Lets users pick AI-1/AI-2 & name it
+  memoryEnabled          Boolean             @default(true)  // User control to pause/enable memory saving
   createdAt              DateTime            @default(now())
   updatedAt              DateTime            @updatedAt
 
@@ -94,17 +100,24 @@ model ReplyFeedback {
 }
 
 model UserMemory {
-  id         String         @id @default(cuid())
-  userId     String
-  category   MemoryCategory
-  fact       String
-  confidence Float          @default(1.0)
-  createdAt  DateTime       @default(now())
-  updatedAt  DateTime       @updatedAt
+  id                   String         @id @default(cuid())
+  userId               String
+  category             MemoryCategory
+  fact                 String
+  certainty            String         @default("CONFIRMED") // "CONFIRMED" | "ASPIRATION" | "OBSERVATION"
+  status               String         @default("ACTIVE")    // "ACTIVE" | "SUPERSEDED"
+  importance           Int            @default(3)           // 1 (low) to 5 (core)
+  keywords             String?        // Comma-separated normalized keywords for relevance retrieval
+  previousFact         String?        // Preserves prior value when a goal/preference is updated
+  sourceConversationId String?        // Optional conversation scope (required for CONTEXTUAL memories)
+  confidence           Float          @default(1.0)
+  createdAt            DateTime       @default(now())
+  updatedAt            DateTime       @updatedAt
 
-  user       User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user                 User           @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, category])
+  @@index([userId, status, category])
 }
 
 model Persona {

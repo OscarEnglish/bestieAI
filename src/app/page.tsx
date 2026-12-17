@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useRef } from "react";
-import { Sparkles, Brain, Key, X, ExternalLink, Trash2 } from "lucide-react";
+import { Sparkles, Brain, Key, X, ExternalLink, Trash2, Pencil, Check } from "lucide-react";
 import { ChatHeader, PersonaInfo } from "@/components/chat/ChatHeader";
 import { MessageList, MessageItem } from "@/components/chat/MessageList";
 import { LockoutBanner } from "@/components/chat/LockoutBanner";
@@ -14,6 +14,9 @@ interface MemoryItem {
   id: string;
   category: string;
   fact: string;
+  certainty?: string;
+  importance?: number;
+  previousFact?: string | null;
   confidence: number;
 }
 
@@ -101,6 +104,9 @@ export default function BestieChatPage() {
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [savingKey, setSavingKey] = useState(false);
   const [memories, setMemories] = useState<MemoryItem[]>([]);
+  const [memoryEnabled, setMemoryEnabled] = useState<boolean>(true);
+  const [editingMemoryId, setEditingMemoryId] = useState<string | null>(null);
+  const [editingMemoryDraft, setEditingMemoryDraft] = useState<string>("");
   const [styleSummary, setStyleSummary] = useState<string | null>(null);
   const [feedbackMap, setFeedbackMap] = useState<Record<string, "UP" | "DOWN">>({});
   const [hasMoreMessages, setHasMoreMessages] = useState(false);
@@ -1237,7 +1243,17 @@ export default function BestieChatPage() {
           hasGeminiKey={hasGeminiKey}
           onReset={handleDevReset}
           resetting={resetting}
-          onOpenMemories={() => setShowMemoryModal(true)}
+          onOpenMemories={() => {
+            setShowMemoryModal(true);
+            fetch("/api/memories")
+              .then((r) => r.json())
+              .then((d) => {
+                if (Array.isArray(d.memories)) setMemories(d.memories);
+                if (typeof d.memoryEnabled === "boolean") setMemoryEnabled(d.memoryEnabled);
+                if (d.styleSummary !== undefined) setStyleSummary(d.styleSummary);
+              })
+              .catch(() => {});
+          }}
           onOpenKeyModal={() => setShowKeyModal(true)}
           onNewChat={handleCreateNewConversation}
           onOpenConversations={() => {
@@ -1437,9 +1453,36 @@ export default function BestieChatPage() {
               </button>
             </div>
 
-            <p className="text-xs text-[#8696a0] my-3">
-              Personal facts &amp; texting style remembered by {persona?.name || "AI-1"} (private to your account only).
-            </p>
+            <div className="flex items-center justify-between gap-2 my-3">
+              <p className="text-xs text-[#8696a0]">
+                Facts &amp; preferences remembered by {persona?.name || "AI-1"} (private to your account).
+              </p>
+              <button
+                type="button"
+                onClick={async () => {
+                  const next = !memoryEnabled;
+                  setMemoryEnabled(next);
+                  try {
+                    const res = await fetch("/api/memories", {
+                      method: "PATCH",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ memoryEnabled: next }),
+                    });
+                    if (res.ok) {
+                      setToast(next ? "Memory saving enabled." : "Memory saving paused.");
+                    }
+                  } catch {}
+                }}
+                className={`px-2.5 py-1 rounded-full text-[10px] font-bold border shrink-0 transition-colors ${
+                  memoryEnabled
+                    ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40"
+                    : "bg-zinc-800 text-zinc-400 border-white/15"
+                }`}
+                title="Toggle whether BestieAI saves new memories"
+              >
+                {memoryEnabled ? "Memory: ON" : "Memory: PAUSED"}
+              </button>
+            </div>
 
             {/* Per-User Texting Style Summary */}
             <div className="mb-3 p-3 rounded-xl bg-emerald-950/30 border border-emerald-500/25">
@@ -1454,22 +1497,41 @@ export default function BestieChatPage() {
             <div className="flex-1 overflow-y-auto space-y-2 pr-1">
               {memories.length === 0 ? (
                 <div className="text-center py-8 text-sm text-[#8696a0]">
-                  No memories stored yet. Keep chatting to teach the AI facts and inside jokes!
+                  No memories stored yet. BestieAI only remembers what you choose to share.
                 </div>
               ) : (
                 memories.map((m) => (
                   <div
                     key={m.id}
-                    className="p-3 rounded-xl bg-[#202c33] border border-[#2a3942] flex flex-col gap-1"
+                    className="p-3 rounded-xl bg-[#202c33] border border-[#2a3942] flex flex-col gap-1.5"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#111b21] text-emerald-400 border border-emerald-500/20">
-                        {m.category}
-                      </span>
-                      <div className="flex items-center gap-2">
-                        <span className="text-[10px] text-[#8696a0]">
-                          Confidence: {Math.round(m.confidence * 100)}%
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#111b21] text-emerald-400 border border-emerald-500/20">
+                          {m.category}
                         </span>
+                        {m.certainty && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-white/5 text-zinc-300 border border-white/10">
+                            {m.certainty === "ASPIRATION"
+                              ? "Aspiration"
+                              : m.certainty === "OBSERVATION"
+                              ? "Observation"
+                              : "Confirmed"}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingMemoryId(m.id);
+                            setEditingMemoryDraft(m.fact);
+                          }}
+                          title="Edit or correct this memory"
+                          className="p-1 rounded-lg text-zinc-400 hover:text-emerald-300 hover:bg-emerald-950/40 transition-colors"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
                         <button
                           type="button"
                           onClick={() => handleDeleteMemory(m.id)}
@@ -1480,7 +1542,63 @@ export default function BestieChatPage() {
                         </button>
                       </div>
                     </div>
-                    <p className="text-xs text-[#e9edef] mt-0.5">{m.fact}</p>
+                    {editingMemoryId === m.id ? (
+                      <div className="flex items-center gap-1.5 mt-0.5">
+                        <input
+                          type="text"
+                          value={editingMemoryDraft}
+                          onChange={(e) => setEditingMemoryDraft(e.target.value)}
+                          className="flex-1 px-2.5 py-1.5 rounded-lg bg-[#111b21] border border-emerald-500/40 text-xs text-white outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const clean = editingMemoryDraft.trim();
+                            if (clean.length < 3) return;
+                            try {
+                              const res = await fetch("/api/memories", {
+                                method: "PATCH",
+                                headers: { "Content-Type": "application/json" },
+                                body: JSON.stringify({ id: m.id, fact: clean }),
+                              });
+                              const json = await res.json();
+                              if (res.ok && json.memory) {
+                                setMemories((prev) =>
+                                  prev.map((item) => (item.id === m.id ? json.memory : item))
+                                );
+                                setEditingMemoryId(null);
+                                setToast("Memory corrected.");
+                              } else {
+                                setToast(json?.error || "Could not update memory");
+                              }
+                            } catch {
+                              setToast("Could not update memory");
+                            }
+                          }}
+                          className="p-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white"
+                          title="Save correction"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingMemoryId(null)}
+                          className="p-1.5 rounded-lg bg-zinc-700 hover:bg-zinc-600 text-zinc-200"
+                          title="Cancel"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ) : (
+                      <>
+                        <p className="text-xs text-[#e9edef] mt-0.5">{m.fact}</p>
+                        {m.previousFact && (
+                          <p className="text-[10px] text-[#8696a0] italic">
+                            Updated from: {m.previousFact}
+                          </p>
+                        )}
+                      </>
+                    )}
                   </div>
                 ))
               )}

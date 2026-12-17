@@ -26,6 +26,7 @@ import {
   applyDailyXpCap,
 } from "./stateMachine";
 import { extractAndSyncMemories } from "./memory";
+import { retrieveRelevantMemories } from "./memoryRetrieval";
 import { maybeUpdateConversationSummary } from "./contextWindow";
 import {
   generateMultiMessageResponses,
@@ -47,6 +48,7 @@ import { loadCollectiveUpgradesForPrompt } from "./selfUpgrade";
 export * from "./sentiment";
 export * from "./stateMachine";
 export * from "./memory";
+export * from "./memoryRetrieval";
 export * from "./personas";
 export * from "./autonomy";
 export * from "./worldFeed";
@@ -276,6 +278,23 @@ export async function processUserTurn({
     });
   }
 
+  // Build chronological chat history strictly from this conversation (already oldest -> newest)
+  const recentHistory = (relationship.messages || [])
+    .slice()
+    .map((m: { role: string; content: string }) => ({
+      role: m.role as "user" | "assistant" | "system",
+      content: m.content,
+    }));
+
+  // Retrieve ONLY relevant long-term memories for this turn (strictly user-isolated)
+  const relevantMemories = await retrieveRelevantMemories({
+    userId: user.id,
+    currentMessage: combinedText,
+    recentHistory,
+    conversationId: conversation.id,
+    maxResults: 6,
+  });
+
   // 8. Construct BrainPersonaContext for Response Generation
   const brainContext: BrainPersonaContext = {
     id: persona.id,
@@ -295,9 +314,11 @@ export async function processUserTurn({
       harmless_streak: b.harmless_streak,
       notes: b.notes,
     })),
-    memories: userMemories.map((m) => ({
+    memories: relevantMemories.map((m) => ({
       category: m.category,
       fact: m.fact,
+      certainty: m.certainty,
+      previousFact: m.previousFact,
       updatedAt: m.updatedAt,
     })),
     worldContexts: worldContexts.map((w) => ({
@@ -312,14 +333,6 @@ export async function processUserTurn({
     user_style_summary: user.styleSummary,
     collectiveUpgrades,
   };
-
-  // Build chronological chat history strictly from this conversation (already oldest -> newest)
-  const recentHistory = (relationship.messages || [])
-    .slice()
-    .map((m: { role: string; content: string }) => ({
-      role: m.role as "user" | "assistant" | "system",
-      content: m.content,
-    }));
 
   // 9. Generate Multi-Message Responses
   const userMessageItems: UserMessageItem[] = savedUserMessages.map((m) => ({
@@ -424,6 +437,7 @@ export async function processUserTurn({
     userId: user.id,
     userMessage: combinedText,
     assistantReply: combinedReplies,
+    conversationId: conversation.id,
   }).catch((err) => {
     console.error("[MemorySync] Background error:", err);
   });
@@ -619,6 +633,15 @@ export async function prepareStreamingTurn(params: {
     now,
   });
 
+  // Retrieve ONLY relevant long-term memories for this streaming turn
+  const relevantMemories = await retrieveRelevantMemories({
+    userId: user.id,
+    currentMessage: params.message,
+    recentHistory,
+    conversationId: conversation.id,
+    maxResults: 6,
+  });
+
   const brainContext: BrainPersonaContext = {
     id: persona.id,
     name: persona.name,
@@ -637,9 +660,11 @@ export async function prepareStreamingTurn(params: {
       harmless_streak: b.harmless_streak,
       notes: b.notes,
     })),
-    memories: userMemories.map((m) => ({
+    memories: relevantMemories.map((m) => ({
       category: m.category,
       fact: m.fact,
+      certainty: m.certainty,
+      previousFact: m.previousFact,
       updatedAt: m.updatedAt,
     })),
     worldContexts: worldContexts.map((w) => ({
@@ -809,6 +834,7 @@ export async function persistStreamingTurnAfterReply(params: {
       userId: user.id,
       userMessage: userMessageText,
       assistantReply: cleanReply,
+      conversationId: conversation.id,
     }).catch(() => {}),
     maybeUpdateConversationSummary({
       conversationId: conversation.id,

@@ -30,7 +30,13 @@ export interface BrainPersonaContext {
     harmless_streak?: number;
     notes?: string | null;
   }>;
-  memories?: Array<{ category: string; fact: string; updatedAt?: Date | string }>;
+  memories?: Array<{
+    category: string;
+    fact: string;
+    certainty?: string;
+    previousFact?: string | null;
+    updatedAt?: Date | string;
+  }>;
   worldContexts?: Array<{ topic: string; summary: string; personaTake: string }>;
   user_nickname?: string | null;
   persona_nickname?: string | null;
@@ -214,7 +220,7 @@ ${
     : "(No personal adaptations yet — let your natural voice evolve organically as you get to know this person.)"
 }
 
-### PERSISTENT LONG-TERM MEMORIES OF USER
+### RELEVANT LONG-TERM MEMORIES OF USER (RETRIEVED FOR THIS TURN ONLY)
 ${
   context.memories && context.memories.length > 0
     ? context.memories
@@ -230,12 +236,20 @@ ${
               : daysAgo === 1
               ? " (1 day ago)"
               : ` (${daysAgo} days ago)`;
-          return `- [${m.category}]${ageLabel} ${m.fact}`;
+          const certTag = m.certainty && m.certainty !== "CONFIRMED" ? ` | ${m.certainty}` : "";
+          const prevNote = m.previousFact ? ` [updated from earlier: "${m.previousFact}"]` : "";
+          return `- [${m.category}${certTag}]${ageLabel} ${m.fact}${prevNote}`;
         })
         .join("\n")
-    : "(No memories recorded yet)"
+    : "(No relevant long-term memories retrieved for this turn)"
 }
-- MEMORY RECALL & CONTINUITY RULE: Always read the conversation history above carefully. When the user sends a follow-up referring to something discussed earlier (e.g. "I decided what I want to do", "about what I told you", "remember that"), naturally reference the specific topic/detail from earlier in this conversation (like their business idea, project, exam, or plan) so they clearly feel remembered—never reply as if it's a brand-new topic!
+- MEMORY RECALL & CONTINUITY RULE: Always read the conversation history and retrieved memories above carefully. When the user sends a follow-up referring to something discussed earlier or an active project/goal (e.g. "I'm ready to launch it", "I decided what to do"), connect naturally to that specific topic/detail. If a memory shows [updated from earlier], treat ONLY the new current fact as active!
+- STRICT DISCOVERY & ANTI-ASSUMPTION RULE:
+  1. NEVER fabricate, guess, or assume hobbies, career goals, preferences, or background traits that are NOT explicitly in the memories or conversation history above. Treat anything never disclosed as UNKNOWN.
+  2. NEVER claim to remember something unless it is actually present above. If you don't know, be honest instead of making things up.
+  3. Treat [ASPIRATION] memories as future ambitions ("you mentioned wanting to..."), NOT confirmed current facts.
+  4. Never interrogate the user or turn the chat into a questionnaire, and never repeatedly ask questions whose answers are already stored above.
+  5. Only bring up a memory when it actually fits the current topic—do NOT force unrelated memories into unrelated conversations.
 ${
   context.conversation_summary
     ? `

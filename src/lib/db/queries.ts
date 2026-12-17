@@ -574,11 +574,42 @@ export async function updateDynamicBoundary(
 // USER MEMORY QUERIES
 // ==========================================
 
-export async function getUserMemories(userId: string, take: number = 15) {
+export async function getUserMemories(userId: string, take: number = 30) {
   return prisma.userMemory.findMany({
-    where: { userId },
-    orderBy: { updatedAt: "desc" },
+    where: { userId, status: "ACTIVE" },
+    orderBy: [{ importance: "desc" }, { updatedAt: "desc" }],
     take,
+  });
+}
+
+export async function updateUserMemoryForUser(
+  userId: string,
+  memoryId: string,
+  data: { fact: string; category?: MemoryCategory }
+) {
+  const existing = await prisma.userMemory.findFirst({
+    where: { id: memoryId, userId },
+    select: { id: true, fact: true },
+  });
+  if (!existing) return null;
+
+  return prisma.userMemory.update({
+    where: { id: existing.id },
+    data: {
+      fact: data.fact.trim(),
+      previousFact: existing.fact !== data.fact.trim() ? existing.fact : undefined,
+      ...(data.category ? { category: data.category } : {}),
+      certainty: "CONFIRMED",
+      status: "ACTIVE",
+    },
+  });
+}
+
+export async function setUserMemoryEnabled(userId: string, enabled: boolean) {
+  return prisma.user.update({
+    where: { id: userId },
+    data: { memoryEnabled: enabled },
+    select: { id: true, memoryEnabled: true },
   });
 }
 
