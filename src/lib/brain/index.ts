@@ -29,6 +29,12 @@ import { extractAndSyncMemories } from "./memory";
 import { retrieveRelevantMemories } from "./memoryRetrieval";
 import { maybeUpdateConversationSummary } from "./contextWindow";
 import {
+  analyzeVoiceAudioWithGemini,
+  generateUnclearAudioReply,
+  pruneExpiredVoiceAudio,
+  VoiceAnalysisResult,
+} from "./voiceAnalysis";
+import {
   generateMultiMessageResponses,
   generatePersonaResponse,
   generatePersonaResponseStream,
@@ -51,6 +57,7 @@ export * from "./memory";
 export * from "./memoryRetrieval";
 export * from "./characterProfiles";
 export * from "./intellectualEngine";
+export * from "./voiceAnalysis";
 export * from "./personas";
 export * from "./autonomy";
 export * from "./worldFeed";
@@ -88,6 +95,12 @@ export interface ProcessUserTurnResult {
   replies: SavedMessageItem[];
   userMessages: SavedMessageItem[];
   aiReaction?: { messageId: string; emoji: string } | null;
+  voiceAnalysis?: {
+    transcript: string;
+    clarity: string;
+    confidence: number;
+    analyzedActualAudio: boolean;
+  } | null;
   cooldown_reason?: string | null;
   timings?: Record<string, number>;
   relationship: {
@@ -178,6 +191,101 @@ export async function processUserTurn({
   const dbReadsMs = Math.round(performance.now() - tDbReadStart);
 
   const now = new Date();
+
+  // 2b. Phase 5: Native Multimodal Voice Analysis (Speech Recognition + Vocal Delivery)
+  let voiceAnalysis: VoiceAnalysisResult | null = null;
+  if (attachment?.mimeType?.startsWith("audio/") && attachment.dataBase64) {
+    // Enforce 7-day raw audio retention policy asynchronously
+    pruneExpiredVoiceAudio(user.id).catch(() => {});
+
+    const preVoiceHistory = (relationship.messages || []).map((m: { role: string; content: string }) => ({
+      role: m.role as "user" | "assistant" | "system",
+      content: m.content,
+    }));
+
+    voiceAnalysis = await analyzeVoiceAudioWithGemini({
+      dataBase64: attachment.dataBase64,
+      mimeType: attachment.mimeType,
+      recentHistory: preVoiceHistory,
+    });
+
+    if (voiceAnalysis.clarity === "UNINTELLIGIBLE" || !voiceAnalysis.transcript) {
+      // Never fabricate responses or pollute memory from unintelligible audio
+      const unclearUserMsg = await saveMessage({
+        conversationId: conversation.id,
+        relationshipStateId: relationship.id,
+        userId: user.id,
+        personaId: persona.id,
+        role: "user",
+        content: "[Voice note — audio unclear]",
+        replyToId: rawInputList[0]?.replyToId || null,
+        attachmentType: "audio",
+        attachmentName: attachment.name,
+        attachmentPreview:
+          attachment.dataBase64.length < 1_500_000
+            ? `data:${attachment.mimeType.split(";")[0]};base64,${attachment.dataBase64}`
+            : null,
+        timestamp: now,
+      });
+
+      const clarificationText = generateUnclearAudioReply(persona.name);
+      const clarificationReply = await saveMessage({
+        conversationId: conversation.id,
+        relationshipStateId: relationship.id,
+        userId: user.id,
+        personaId: persona.id,
+        role: "assistant",
+        content: clarificationText,
+        replyToId: unclearUserMsg.id,
+        timestamp: new Date(now.getTime() + 400),
+      });
+
+      return {
+        conversationId: conversation.id,
+        reply: clarificationText,
+        replies: [clarificationReply as SavedMessageItem],
+        userMessages: [unclearUserMsg as SavedMessageItem],
+        aiReaction: null,
+        voiceAnalysis: {
+          transcript: "",
+          clarity: voiceAnalysis.clarity,
+          confidence: voiceAnalysis.confidence,
+          analyzedActualAudio: voiceAnalysis.analyzedActualAudio,
+        },
+        cooldown_reason: null,
+        relationship: {
+          id: relationship.id,
+          userId: relationship.userId,
+          personaId: relationship.personaId,
+          friendship_score: relationship.friendship_score,
+          tier: relationship.tier,
+          current_mood: relationship.current_mood,
+          cooldown_until: relationship.cooldown_until,
+          offense_tier: relationship.offense_tier,
+        },
+        evaluation: heuristicSentimentEvaluation("", {
+          name: persona.name,
+          temperament: persona.temperament,
+          base_triggers: persona.base_triggers,
+          current_mood: relationship.current_mood,
+          tier: relationship.tier,
+          friendship_score: relationship.friendship_score,
+          offense_tier: relationship.offense_tier,
+          boundaries: relationship.boundaries.map((b) => ({
+            topic: b.topic,
+            flag_color: b.flag_color,
+            notes: b.notes,
+          })),
+        }),
+        is_locked: false,
+        calibration: null,
+      };
+    }
+
+    // Replace generic "Sent Voice note (00:04)" placeholder with the real spoken transcript
+    // so chat history, Phase 2 relevance retrieval, and memory extraction work seamlessly!
+    rawInputList[0].content = voiceAnalysis.transcript;
+  }
 
   // 3. Save each incoming user message individually (scoped strictly to conversation.id)
   const tSaveUserStart = performance.now();
@@ -356,6 +464,7 @@ export async function processUserTurn({
             isLockedOut: stateResult.isLocked,
             rejectionReason: stateResult.rejectionReason,
             attachment,
+            voiceAnalysis,
           }),
         },
       ]
@@ -495,6 +604,14 @@ export async function processUserTurn({
     replies: savedAssistantReplies,
     userMessages: savedUserMessages,
     aiReaction: aiReactionResult,
+    voiceAnalysis: voiceAnalysis
+      ? {
+          transcript: voiceAnalysis.transcript,
+          clarity: voiceAnalysis.clarity,
+          confidence: voiceAnalysis.confidence,
+          analyzedActualAudio: voiceAnalysis.analyzedActualAudio,
+        }
+      : null,
     cooldown_reason: evaluation.cooldown_reason || null,
     timings,
     relationship: {

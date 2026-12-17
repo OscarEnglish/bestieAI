@@ -776,7 +776,12 @@ export default function BestieChatPage() {
                 data.aiReaction && data.aiReaction.messageId === matched.id
                   ? data.aiReaction.emoji
                   : m.aiReaction;
-              return { ...m, id: matched.id, aiReaction: aiReact };
+              return {
+                ...m,
+                id: matched.id,
+                content: matched.content || m.content,
+                aiReaction: aiReact,
+              };
             }
             if (
               tempToSaved.size === 0 &&

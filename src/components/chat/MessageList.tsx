@@ -498,12 +498,19 @@ export function MessageList({
                     )}
                     <>
                         {(msg.attachmentType === "audio" || msg.attachmentPreview?.startsWith("data:audio/")) && msg.attachmentPreview ? (
-                          <audio
-                            controls
-                            preload="metadata"
-                            src={msg.attachmentPreview}
-                            className="mb-1.5 h-9 max-w-[230px] rounded-lg"
-                          />
+                          <div className="mb-1.5 space-y-1">
+                            <audio
+                              controls
+                              preload="metadata"
+                              src={msg.attachmentPreview}
+                              className="h-9 max-w-[230px] rounded-lg"
+                            />
+                            {msg.content && !msg.content.startsWith("Sent Voice note") && (
+                              <p className="text-[10px] uppercase tracking-wider text-white/60 font-semibold">
+                                Voice transcript
+                              </p>
+                            )}
+                          </div>
                         ) : msg.attachmentPreview ? (
                           <img
                             src={msg.attachmentPreview}

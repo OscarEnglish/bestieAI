@@ -5,6 +5,7 @@ import {
   buildIntellectualGuidanceBlock,
   generateSpontaneousIntellectualTopic,
 } from "./intellectualEngine";
+import { VoiceAnalysisResult, buildVoicePromptContext } from "./voiceAnalysis";
 
 /**
  * Sector 2 — The Brain: Personas & System Prompt Builders
@@ -400,8 +401,9 @@ export async function generatePersonaResponse(params: {
   isLockedOut: boolean;
   rejectionReason?: "LOCKED_OUT_NORMAL_CHAT" | "INSINCERE_APOLOGY";
   attachment?: ChatAttachment | null;
+  voiceAnalysis?: VoiceAnalysisResult | null;
 }): Promise<string> {
-  const { message, history, context, evaluation, isLockedOut, rejectionReason, attachment } = params;
+  const { message, history, context, evaluation, isLockedOut, rejectionReason, attachment, voiceAnalysis } = params;
 
   const clients = getGenAIClients();
   if (clients.length === 0) {
@@ -431,7 +433,9 @@ export async function generatePersonaResponse(params: {
     });
   } else if (attachment?.mimeType?.startsWith("audio/")) {
     userParts.push({
-      text: `[The user sent a voice note. Listen to what they say and reply naturally like a bestie texting back—do not output a formal transcript.]\n${message || ""}`,
+      text: voiceAnalysis
+        ? buildVoicePromptContext(voiceAnalysis)
+        : `[The user sent a voice note. Listen to what they say and reply naturally like a bestie texting back—do not output a formal transcript.]\n${message || ""}`,
     });
   } else if (attachment?.mimeType?.startsWith("image/")) {
     userParts.push({

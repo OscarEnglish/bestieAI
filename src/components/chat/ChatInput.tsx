@@ -170,6 +170,7 @@ export function ChatInput({
   const [attachment, setAttachment] = useState<PendingAttachment | null>(null);
   const [attachError, setAttachError] = useState<string | null>(null);
   const [isRecording, setIsRecording] = useState(false);
+  const [isProcessingVoice, setIsProcessingVoice] = useState(false);
   const [recordSeconds, setRecordSeconds] = useState(0);
   const [waveBars, setWaveBars] = useState<number[]>(() => Array(20).fill(0.12));
   const [micActive, setMicActive] = useState(false);
@@ -232,6 +233,7 @@ export function ChatInput({
   };
 
   const finishAndSendRecording = async () => {
+    if (isProcessingVoice) return;
     const rec = wavRecorderRef.current;
     wavRecorderRef.current = null;
     clearRecordTimer();
@@ -242,6 +244,7 @@ export function ChatInput({
 
     if (!rec) return;
 
+    setIsProcessingVoice(true);
     try {
       const result = await rec.stop();
       if (!result || result.blob.size === 0) {
@@ -275,6 +278,8 @@ export function ChatInput({
       });
     } catch {
       setAttachError("Could not save voice note. Please try again.");
+    } finally {
+      setIsProcessingVoice(false);
     }
   };
 
@@ -533,6 +538,12 @@ export function ChatInput({
             >
               <X className="w-4 h-4" />
             </button>
+          </div>
+        )}
+        {isProcessingVoice && (
+          <div className="mx-3 mt-1.5 text-[11px] text-emerald-300 flex items-center gap-1.5">
+            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
+            <span>Processing voice note...</span>
           </div>
         )}
         {attachError && (
