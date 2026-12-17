@@ -141,7 +141,11 @@ export interface ChatInputProps {
   editingMessage?: MessageItem | null;
   onCancelEdit?: () => void;
   onSubmitEdit?: (messageId: string, newContent: string) => Promise<void> | void;
-  onSendMessage: (e?: React.FormEvent, attachment?: PendingAttachment | null) => void;
+  onSendMessage: (
+    e?: React.FormEvent,
+    attachment?: PendingAttachment | null,
+    attachments?: PendingAttachment[]
+  ) => void;
   onSendSticker: (stickerKey: string) => void;
   themeId?: ChatThemeId;
   inputRef: React.RefObject<HTMLTextAreaElement | null>;
@@ -167,7 +171,7 @@ export function ChatInput({
   const [pickerTab, setPickerTab] = useState<"emojis" | "stickers">("emojis");
   const [emojiCategory, setEmojiCategory] = useState<"all" | EmojiItem["cat"]>("all");
   const [emojiSearch, setEmojiSearch] = useState("");
-  const [attachment, setAttachment] = useState<PendingAttachment | null>(null);
+  const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
   const [attachError, setAttachError] = useState<string | null>(null);
   const [isRecording, setIsRecording] = useState(false);
   const [isProcessingVoice, setIsProcessingVoice] = useState(false);
@@ -284,37 +288,72 @@ export function ChatInput({
   };
 
   const handleFilePicked = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const pickedFiles = Array.from(e.target.files || []);
     e.target.value = "";
-    if (!file) return;
+    if (pickedFiles.length === 0) return;
     setAttachError(null);
 
     try {
-      if (file.type.startsWith("image/")) {
-        // Compress images on canvas so large phone photos send fast
-        const dataUrl = await new Promise<string>((resolve, reject) => {
-          const img = new Image();
-          img.onload = () => {
-            const maxDim = 1200;
-            const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
-            const canvas = document.createElement("canvas");
-            canvas.width = Math.round(img.width * scale);
-            canvas.height = Math.round(img.height * scale);
-            const ctx = canvas.getContext("2d");
-            ctx?.drawImage(img, 0, 0, canvas.width, canvas.height);
-            resolve(canvas.toDataURL("image/jpeg", 0.78));
-          };
-          img.onerror = reject;
-          img.src = URL.createObjectURL(file);
-        });
-        const base64 = dataUrl.split(",")[1];
-        setAttachment({ name: file.name, mimeType: "image/jpeg", dataBase64: base64, previewUrl: dataUrl });
+      const imageFiles = pickedFiles.filter((f) => f.type.startsWith("image/"));
+      if (imageFiles.length > 0) {
+        const existingImages = attachments.filter((a) => a.mimeType.startsWith("image/"));
+        const remainingSlots = Math.max(0, 4 - existingImages.length);
+        if (remainingSlots === 0) {
+          setAttachError("You can attach up to 4 images per message.");
+          return;
+        }
+
+        const toProcess = imageFiles.slice(0, remainingSlots);
+        if (imageFiles.length > remainingSlots) {
+          setAttachError(`Only the first ${remainingSlots} image(s) were added (max 4 per message).`);
+        }
+
+        const processedImages: PendingAttachment[] = [];
+        for (const file of toProcess) {
+          if (file.size > 12 * 1024 * 1024) {
+            setAttachError(`${file.name} is too large (max 12 MB before compression).`);
+            continue;
+          }
+          const objectUrl = URL.createObjectURL(file);
+          try {
+            const dataUrl = await new Promise<string>((resolve, reject) => {
+              const img = new Image();
+              img.onload = () => {
+                // Keep 1600px max dimension & 0.85 JPEG quality so screenshot text & diagrams remain sharp for OCR
+                const maxDim = 1600;
+                const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+                const canvas = document.createElement("canvas");
+                canvas.width = Math.round(img.width * scale);
+                canvas.height = Math.round(img.height * scale);
+                const ctx = canvas.getContext("2d");
+                ctx?.drawImage(img, 0, 0, canvas.width, canvas.height);
+                resolve(canvas.toDataURL("image/jpeg", 0.85));
+              };
+              img.onerror = reject;
+              img.src = objectUrl;
+            });
+            const base64 = dataUrl.split(",")[1];
+            processedImages.push({
+              name: file.name,
+              mimeType: "image/jpeg",
+              dataBase64: base64,
+              previewUrl: dataUrl,
+            });
+          } finally {
+            URL.revokeObjectURL(objectUrl);
+          }
+        }
+
+        if (processedImages.length > 0) {
+          setAttachments([...existingImages, ...processedImages]);
+        }
         return;
       }
 
+      const file = pickedFiles[0];
       if (file.type.startsWith("text/") || /\.(txt|md|csv|json)$/i.test(file.name)) {
         const textContent = await file.text();
-        setAttachment({ name: file.name, mimeType: file.type || "text/plain", textContent });
+        setAttachments([{ name: file.name, mimeType: file.type || "text/plain", textContent }]);
         return;
       }
 
@@ -329,9 +368,9 @@ export function ChatInput({
         reader.onerror = reject;
         reader.readAsDataURL(file);
       });
-      setAttachment({ name: file.name, mimeType: file.type || "application/octet-stream", dataBase64: base64 });
+      setAttachments([{ name: file.name, mimeType: file.type || "application/octet-stream", dataBase64: base64 }]);
     } catch {
-      setAttachError("Could not read that file.");
+      setAttachError("Could not read that file. Please try a supported JPG, PNG, WebP, or document.");
     }
   };
 
@@ -518,26 +557,32 @@ export function ChatInput({
           </div>
         )}
 
-        {/* Pending Attachment Chip */}
-        {attachment && (
-          <div className="mx-3 mt-2 px-3 py-2 rounded-xl bg-black/40 border border-white/15 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              {attachment.previewUrl ? (
-                <img src={attachment.previewUrl} alt={attachment.name} className="w-9 h-9 rounded-lg object-cover shrink-0" />
-              ) : attachment.mimeType.startsWith("video/") ? (
-                <Film className="w-5 h-5 text-emerald-400 shrink-0" />
-              ) : (
-                <FileText className="w-5 h-5 text-emerald-400 shrink-0" />
-              )}
-              <span className="text-xs text-zinc-200 truncate">{attachment.name}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setAttachment(null)}
-              className="p-1 rounded-full text-zinc-400 hover:text-white"
-            >
-              <X className="w-4 h-4" />
-            </button>
+        {/* Pending Attachment Chips (Supports 1-4 Images or a Document/Video) */}
+        {attachments.length > 0 && (
+          <div className="mx-3 mt-2 px-3 py-2 rounded-xl bg-black/40 border border-white/15 flex items-center gap-2 overflow-x-auto">
+            {attachments.map((att, idx) => (
+              <div
+                key={`${att.name}-${idx}`}
+                className="relative flex items-center gap-2 px-2 py-1 rounded-lg bg-white/5 border border-white/10 shrink-0 max-w-[190px]"
+              >
+                {att.previewUrl ? (
+                  <img src={att.previewUrl} alt={att.name} className="w-10 h-10 rounded-md object-cover shrink-0" />
+                ) : att.mimeType.startsWith("video/") ? (
+                  <Film className="w-5 h-5 text-emerald-400 shrink-0" />
+                ) : (
+                  <FileText className="w-5 h-5 text-emerald-400 shrink-0" />
+                )}
+                <span className="text-xs text-zinc-200 truncate">{att.name}</span>
+                <button
+                  type="button"
+                  onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
+                  className="p-0.5 rounded-full text-zinc-400 hover:text-white shrink-0"
+                  title="Remove attachment"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ))}
           </div>
         )}
         {isProcessingVoice && (
@@ -564,10 +609,10 @@ export function ChatInput({
               onSubmitEdit(editingMessage.id, trimmed);
               return;
             }
-            if (!input.trim() && !attachment) return;
-            const currentAttach = attachment;
-            setAttachment(null);
-            onSendMessage(e, currentAttach);
+            if (!input.trim() && attachments.length === 0) return;
+            const currentAttachments = [...attachments];
+            setAttachments([]);
+            onSendMessage(e, currentAttachments[0] || null, currentAttachments);
           }}
           className="p-3 sm:px-4 sm:py-3.5"
         >
@@ -657,10 +702,11 @@ export function ChatInput({
 
             {!editingMessage && (
               <>
-                {/* Media Attachment Button */}
+                {/* Media Attachment Button (Supports up to 4 images at once) */}
                 <input
                   ref={fileInputRef}
                   type="file"
+                  multiple
                   accept="image/*,video/*,.pdf,.txt,.md,.csv,.json"
                   onChange={handleFilePicked}
                   className="hidden"
@@ -669,7 +715,7 @@ export function ChatInput({
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
                   className="p-2 rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/5 transition-colors shrink-0"
-                  title="Attach Photo, Video, or Document"
+                  title="Attach Photos (up to 4), Video, or Document"
                 >
                   <Paperclip className="w-4 h-4" />
                 </button>
@@ -689,7 +735,7 @@ export function ChatInput({
             {/* Send / Save Edit Button */}
             <button
               type="submit"
-              disabled={loading || (!input.trim() && !attachment)}
+              disabled={loading || (!input.trim() && attachments.length === 0)}
               className={`p-2 rounded-full text-white font-medium transition-all disabled:opacity-30 disabled:scale-100 active:scale-90 shrink-0 ${
                 editingMessage
                   ? "bg-emerald-500 hover:bg-emerald-400 text-white"

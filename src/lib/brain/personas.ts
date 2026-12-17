@@ -6,6 +6,7 @@ import {
   generateSpontaneousIntellectualTopic,
 } from "./intellectualEngine";
 import { VoiceAnalysisResult, buildVoicePromptContext } from "./voiceAnalysis";
+import { VisionAnalysisResult, buildVisionPromptContext } from "./visionAnalysis";
 
 /**
  * Sector 2 — The Brain: Personas & System Prompt Builders
@@ -401,9 +402,22 @@ export async function generatePersonaResponse(params: {
   isLockedOut: boolean;
   rejectionReason?: "LOCKED_OUT_NORMAL_CHAT" | "INSINCERE_APOLOGY";
   attachment?: ChatAttachment | null;
+  attachments?: ChatAttachment[] | null;
   voiceAnalysis?: VoiceAnalysisResult | null;
+  visionAnalysis?: VisionAnalysisResult | null;
 }): Promise<string> {
-  const { message, history, context, evaluation, isLockedOut, rejectionReason, attachment, voiceAnalysis } = params;
+  const {
+    message,
+    history,
+    context,
+    evaluation,
+    isLockedOut,
+    rejectionReason,
+    attachment,
+    attachments,
+    voiceAnalysis,
+    visionAnalysis,
+  } = params;
 
   const clients = getGenAIClients();
   if (clients.length === 0) {
@@ -424,35 +438,64 @@ export async function generatePersonaResponse(params: {
       }). Reply in 1 short, natural human text (under 15 words) saying you still need a minute to cool off—do NOT use robotic templates or say "crossed my boundary on respect".`
     : baseSystemPrompt;
   const chatHistoryFormatted = normalizeGeminiHistory(history.slice(-24));
-  const useSearch = !attachment && needsLiveWebSearch(message);
+  const allAttachments: ChatAttachment[] = [
+    ...(Array.isArray(attachments) ? attachments : []),
+    ...(attachment ? [attachment] : []),
+  ].filter(Boolean);
+  const imageAttachments = allAttachments.filter((a) => a.mimeType?.startsWith("image/") && a.dataBase64);
+  const primaryAttachment = allAttachments[0] || null;
+  const hasAnyAttachment = allAttachments.length > 0;
+  const useSearch = !hasAnyAttachment && needsLiveWebSearch(message);
 
   const userParts: any[] = [];
-  if (attachment?.textContent) {
+  if (imageAttachments.length > 0) {
     userParts.push({
-      text: `[Attached Document: ${attachment.name}]\n${attachment.textContent.slice(0, 12000)}\n\nUser message: ${message}`,
+      text: visionAnalysis
+        ? buildVisionPromptContext(visionAnalysis, message)
+        : `${message || "Look at this picture"}\n[Respond directly to what you actually see in the attached image(s). Do not guess or invent unreadable details.]`,
     });
-  } else if (attachment?.mimeType?.startsWith("audio/")) {
+    imageAttachments.forEach((img, idx) => {
+      const cleanMime = img.mimeType.split(";")[0].trim() || img.mimeType;
+      if (imageAttachments.length > 1) {
+        userParts.push({ text: `[Image ${idx + 1}: ${img.name}]` });
+      }
+      userParts.push({
+        inlineData: {
+          mimeType: cleanMime,
+          data: img.dataBase64!,
+        },
+      });
+    });
+  } else if (primaryAttachment?.textContent) {
+    userParts.push({
+      text: `[Attached Document: ${primaryAttachment.name}]\n${primaryAttachment.textContent.slice(0, 12000)}\n\nUser message: ${message}`,
+    });
+  } else if (primaryAttachment?.mimeType?.startsWith("audio/")) {
     userParts.push({
       text: voiceAnalysis
         ? buildVoicePromptContext(voiceAnalysis)
         : `[The user sent a voice note. Listen to what they say and reply naturally like a bestie texting back—do not output a formal transcript.]\n${message || ""}`,
     });
-  } else if (attachment?.mimeType?.startsWith("image/")) {
-    userParts.push({
-      text: `${message || "Look at this picture"}\n[Respond directly to what you actually see in the attached image.]`,
-    });
+    if (primaryAttachment.dataBase64 && primaryAttachment.mimeType) {
+      const cleanMime = primaryAttachment.mimeType.split(";")[0].trim() || primaryAttachment.mimeType;
+      userParts.push({
+        inlineData: {
+          mimeType: cleanMime,
+          data: primaryAttachment.dataBase64,
+        },
+      });
+    }
   } else {
     userParts.push({ text: message });
-  }
-
-  if (attachment?.dataBase64 && attachment.mimeType) {
-    const cleanMime = attachment.mimeType.split(";")[0].trim() || attachment.mimeType;
-    userParts.push({
-      inlineData: {
-        mimeType: cleanMime,
-        data: attachment.dataBase64,
-      },
-    });
+    if (primaryAttachment?.dataBase64 && primaryAttachment.mimeType) {
+      const cleanMime = primaryAttachment.mimeType.split(";")[0].trim() || primaryAttachment.mimeType;
+      userParts.push({
+        inlineData: {
+          mimeType: cleanMime,
+          data: primaryAttachment.dataBase64,
+        },
+      });
+    }
   }
 
   for (const model of CANDIDATE_MODELS) {
@@ -463,7 +506,7 @@ export async function generatePersonaResponse(params: {
           systemInstruction: systemPrompt,
           temperature: useSearch ? 0.7 : 1.0,
           ...(useSearch ? { tools: [{ googleSearch: {} }] } : {}),
-          ...(!useSearch && !attachment ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
+          ...(!useSearch && !hasAnyAttachment ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
         };
 
         const response = await ai.models.generateContent({

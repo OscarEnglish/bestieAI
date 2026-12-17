@@ -34,7 +34,7 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await req.json();
-    const { action, message, messages, replyToId, personaId, conversationId, stream, attachment } = body;
+    const { action, message, messages, replyToId, personaId, conversationId, stream, attachment, attachments } = body;
     const userId = authUser.id;
 
     // Handle intelligent conversation initiation during 30s inactivity
@@ -59,8 +59,10 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const hasAttachments = Boolean(attachment) || (Array.isArray(attachments) && attachments.length > 0);
+
     // Fast streaming path for single text messages (when no attachment is sent)
-    if (stream === true && hasSingle && !hasMulti && !attachment) {
+    if (stream === true && hasSingle && !hasMulti && !hasAttachments) {
       const trimmedMsg = message.trim();
       const metaUsername =
         (typeof authUser.user_metadata?.username === "string" && authUser.user_metadata.username) ||
@@ -169,6 +171,7 @@ export async function POST(req: NextRequest) {
       messages: hasMulti ? messages : undefined,
       replyToId: replyToId || null,
       attachment: attachment || null,
+      attachments: Array.isArray(attachments) ? attachments : null,
     });
 
     return NextResponse.json(

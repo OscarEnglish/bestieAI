@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState, useRef, useLayoutEffect } from "react";
-import { Bot, Reply, Sparkles, History, ThumbsUp, ThumbsDown, SmilePlus, Pencil, Check, X, Loader2, FileText, Film } from "lucide-react";
+import { Bot, Reply, Sparkles, History, ThumbsUp, ThumbsDown, SmilePlus, Pencil, Check, X, Loader2, FileText, Film, Trash2 } from "lucide-react";
 import { CHAT_THEMES, ChatThemeId } from "./themes";
 import { AI_AVATARS, AiAvatarId } from "./avatars";
 
@@ -103,6 +103,7 @@ export interface MessageListProps {
   loadingOlder?: boolean;
   onLoadOlderMessages?: () => void;
   onStartEdit?: (msg: MessageItem) => void;
+  onDeleteAttachment?: (messageId: string) => void;
   onReactMessage?: (messageId: string, emoji: string) => void;
   onFeedbackReply?: (messageId: string, rating: "UP" | "DOWN") => void;
   feedbackMap?: Record<string, "UP" | "DOWN">;
@@ -236,6 +237,7 @@ export function MessageList({
   loadingOlder = false,
   onLoadOlderMessages,
   onStartEdit,
+  onDeleteAttachment,
   onReactMessage,
   onFeedbackReply,
   feedbackMap = {},
@@ -316,7 +318,27 @@ export function MessageList({
       : d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   };
 
-  const renderMessageContent = (content: string, isUser: boolean) => {
+  const stripInternalMarkers = (raw: string) =>
+    raw.replace(/\n?\[\[VISUAL_CONTEXT:[\s\S]*?\]\]/g, "").trim();
+
+  const parseImagePreviews = (preview?: string | null): string[] => {
+    if (!preview) return [];
+    if (preview.startsWith("[")) {
+      try {
+        const arr = JSON.parse(preview);
+        if (Array.isArray(arr)) {
+          return arr.filter((u): u is string => typeof u === "string" && u.startsWith("data:image/"));
+        }
+      } catch {
+        return [];
+      }
+    }
+    if (preview.startsWith("data:image/")) return [preview];
+    return [];
+  };
+
+  const renderMessageContent = (rawContent: string, isUser: boolean) => {
+    const content = stripInternalMarkers(rawContent);
     const stickerRegex = /\[STICKER:([a-z0-9_]+)\]/gi;
     const match = stickerRegex.exec(content);
 
@@ -493,7 +515,7 @@ export function MessageList({
                         <p className="text-[11px] font-semibold text-emerald-400">
                           {msg.replyTo.role === "user" ? userDisplayName || "You" : personaName}
                         </p>
-                        <p className="text-xs text-zinc-400 truncate">{msg.replyTo.content}</p>
+                        <p className="text-xs text-zinc-400 truncate">{stripInternalMarkers(msg.replyTo.content)}</p>
                       </div>
                     )}
                     <>
@@ -512,11 +534,47 @@ export function MessageList({
                             )}
                           </div>
                         ) : msg.attachmentPreview ? (
-                          <img
-                            src={msg.attachmentPreview}
-                            alt={msg.attachmentName || "Attachment"}
-                            className="mb-2 max-h-56 w-auto rounded-2xl object-cover border border-white/15"
-                          />
+                          (() => {
+                            const imgList = parseImagePreviews(msg.attachmentPreview);
+                            if (imgList.length === 0) return null;
+                            return (
+                              <div className="relative mb-2 group/img">
+                                <div
+                                  className={
+                                    imgList.length > 1
+                                      ? "grid grid-cols-2 gap-1.5"
+                                      : ""
+                                  }
+                                >
+                                  {imgList.map((src, imgIdx) => (
+                                    <img
+                                      key={imgIdx}
+                                      src={src}
+                                      alt={msg.attachmentName || `Image ${imgIdx + 1}`}
+                                      className={`rounded-2xl object-cover border border-white/15 ${
+                                        imgList.length > 1
+                                          ? "max-h-36 w-full"
+                                          : "max-h-56 w-auto"
+                                      }`}
+                                    />
+                                  ))}
+                                </div>
+                                {onDeleteAttachment &&
+                                  msg.id &&
+                                  !String(msg.id).startsWith("temp-") &&
+                                  !String(msg.id).startsWith("user-") && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onDeleteAttachment(msg.id!)}
+                                      className="absolute top-1.5 right-1.5 p-1 rounded-full bg-black/70 text-zinc-300 hover:text-red-300 opacity-80 sm:opacity-0 sm:group-hover/img:opacity-100 transition-opacity"
+                                      title="Delete image from chat"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                              </div>
+                            );
+                          })()
                         ) : null}
                         {!msg.attachmentPreview && msg.attachmentName && (
                           <div className="mb-2 px-2.5 py-1.5 rounded-xl bg-black/25 border border-white/15 inline-flex items-center gap-1.5 text-xs text-white/90">

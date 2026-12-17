@@ -35,6 +35,13 @@ import {
   VoiceAnalysisResult,
 } from "./voiceAnalysis";
 import {
+  analyzeImagesWithGemini,
+  validateImageAttachments,
+  generateUnreadableImageReply,
+  appendVisualContextMarker,
+  VisionAnalysisResult,
+} from "./visionAnalysis";
+import {
   generateMultiMessageResponses,
   generatePersonaResponse,
   generatePersonaResponseStream,
@@ -58,6 +65,7 @@ export * from "./memoryRetrieval";
 export * from "./characterProfiles";
 export * from "./intellectualEngine";
 export * from "./voiceAnalysis";
+export * from "./visionAnalysis";
 export * from "./personas";
 export * from "./autonomy";
 export * from "./worldFeed";
@@ -87,6 +95,7 @@ export interface ProcessUserTurnParams {
   messages?: Array<string | InputMessageItem>;
   replyToId?: string | null;
   attachment?: ChatAttachment | null;
+  attachments?: ChatAttachment[] | null;
 }
 
 export interface ProcessUserTurnResult {
@@ -100,6 +109,14 @@ export interface ProcessUserTurnResult {
     clarity: string;
     confidence: number;
     analyzedActualAudio: boolean;
+  } | null;
+  visionAnalysis?: {
+    imageCategory: string;
+    clarity: string;
+    confidence: number;
+    analyzedActualImages: boolean;
+    imageCount: number;
+    rejectedAttachments?: Array<{ name: string; reason: string }>;
   } | null;
   cooldown_reason?: string | null;
   timings?: Record<string, number>;
@@ -143,6 +160,7 @@ export async function processUserTurn({
   messages,
   replyToId,
   attachment,
+  attachments,
 }: ProcessUserTurnParams): Promise<ProcessUserTurnResult> {
   // 1. Normalize input messages
   const rawInputList: InputMessageItem[] = [];
@@ -287,6 +305,218 @@ export async function processUserTurn({
     rawInputList[0].content = voiceAnalysis.transcript;
   }
 
+  // 2c. Phase 6: Native Multimodal Image & Visual Intelligence (Single or Multiple Images)
+  const rawAttachmentsList: ChatAttachment[] = [
+    ...(Array.isArray(attachments) ? attachments : []),
+    ...(attachment ? [attachment] : []),
+  ].filter(Boolean);
+  const rawImageAttachments = rawAttachmentsList.filter((a) => a.mimeType?.startsWith("image/"));
+  const nonImageAttachment = rawAttachmentsList.find((a) => !a.mimeType?.startsWith("image/")) || null;
+
+  let visionAnalysis: VisionAnalysisResult | null = null;
+  let validatedImages: ChatAttachment[] = [];
+  let rejectedImageAttachments: Array<{ name: string; reason: string }> = [];
+
+  if (rawImageAttachments.length > 0) {
+    const validation = validateImageAttachments(rawImageAttachments);
+    validatedImages = validation.valid;
+    rejectedImageAttachments = validation.rejected;
+
+    if (validatedImages.length === 0) {
+      const rejectReasons = rejectedImageAttachments.map((r) => `${r.name}: ${r.reason}`).join(" ");
+      const rejectedUserMsg = await saveMessage({
+        conversationId: conversation.id,
+        relationshipStateId: relationship.id,
+        userId: user.id,
+        personaId: persona.id,
+        role: "user",
+        content: rawInputList[0]?.content || "Sent an image",
+        replyToId: rawInputList[0]?.replyToId || null,
+        timestamp: now,
+      });
+      const honestRejectReply =
+        persona.name === "AI-2"
+          ? `Couldn't open that image (${rejectReasons || "unsupported or oversized file"}). Send a JPG, PNG, or WebP under 4 MB.`
+          : `Ahh I couldn't open that image (${rejectReasons || "unsupported or too large"}). Try sending a JPG, PNG, or WebP under 4 MB!`;
+      const savedRejectReply = await saveMessage({
+        conversationId: conversation.id,
+        relationshipStateId: relationship.id,
+        userId: user.id,
+        personaId: persona.id,
+        role: "assistant",
+        content: honestRejectReply,
+        replyToId: rejectedUserMsg.id,
+        timestamp: new Date(now.getTime() + 400),
+      });
+      return {
+        conversationId: conversation.id,
+        reply: honestRejectReply,
+        replies: [savedRejectReply as SavedMessageItem],
+        userMessages: [rejectedUserMsg as SavedMessageItem],
+        aiReaction: null,
+        visionAnalysis: {
+          imageCategory: "UNREADABLE",
+          clarity: "UNREADABLE",
+          confidence: 0,
+          analyzedActualImages: false,
+          imageCount: 0,
+          rejectedAttachments: rejectedImageAttachments,
+        },
+        cooldown_reason: null,
+        relationship: {
+          id: relationship.id,
+          userId: relationship.userId,
+          personaId: relationship.personaId,
+          friendship_score: relationship.friendship_score,
+          tier: relationship.tier,
+          current_mood: relationship.current_mood,
+          cooldown_until: relationship.cooldown_until,
+          offense_tier: relationship.offense_tier,
+        },
+        evaluation: heuristicSentimentEvaluation("", {
+          name: persona.name,
+          temperament: persona.temperament,
+          base_triggers: persona.base_triggers,
+          current_mood: relationship.current_mood,
+          tier: relationship.tier,
+          friendship_score: relationship.friendship_score,
+          offense_tier: relationship.offense_tier,
+          boundaries: relationship.boundaries.map((b) => ({
+            topic: b.topic,
+            flag_color: b.flag_color,
+            notes: b.notes,
+          })),
+        }),
+        is_locked: false,
+        calibration: null,
+      };
+    }
+
+    const preVisionHistory = (relationship.messages || []).map((m: { role: string; content: string }) => ({
+      role: m.role as "user" | "assistant" | "system",
+      content: m.content,
+    }));
+
+    visionAnalysis = await analyzeImagesWithGemini({
+      images: validatedImages.map((img) => ({
+        name: img.name,
+        mimeType: img.mimeType,
+        dataBase64: img.dataBase64 || "",
+      })),
+      userPrompt: rawInputList[0]?.content || "",
+      recentHistory: preVisionHistory,
+    });
+
+    if (!visionAnalysis.analyzedActualImages || visionAnalysis.clarity === "UNREADABLE") {
+      const firstImg = validatedImages[0];
+      const unreadablePreview =
+        firstImg?.dataBase64 && firstImg.dataBase64.length < 1_500_000
+          ? `data:${firstImg.mimeType};base64,${firstImg.dataBase64}`
+          : null;
+      const unclearImgUserMsg = await saveMessage({
+        conversationId: conversation.id,
+        relationshipStateId: relationship.id,
+        userId: user.id,
+        personaId: persona.id,
+        role: "user",
+        content: rawInputList[0]?.content || `Sent ${firstImg?.name || "image"}`,
+        replyToId: rawInputList[0]?.replyToId || null,
+        attachmentType: "image",
+        attachmentName: validatedImages.map((v) => v.name).join(", "),
+        attachmentPreview: unreadablePreview,
+        timestamp: now,
+      });
+
+      const honestReply = generateUnreadableImageReply(persona.name, visionAnalysis.errorNote);
+      const savedHonestReply = await saveMessage({
+        conversationId: conversation.id,
+        relationshipStateId: relationship.id,
+        userId: user.id,
+        personaId: persona.id,
+        role: "assistant",
+        content: honestReply,
+        replyToId: unclearImgUserMsg.id,
+        timestamp: new Date(now.getTime() + 400),
+      });
+
+      return {
+        conversationId: conversation.id,
+        reply: honestReply,
+        replies: [savedHonestReply as SavedMessageItem],
+        userMessages: [unclearImgUserMsg as SavedMessageItem],
+        aiReaction: null,
+        visionAnalysis: {
+          imageCategory: visionAnalysis.imageCategory,
+          clarity: visionAnalysis.clarity,
+          confidence: visionAnalysis.confidence,
+          analyzedActualImages: visionAnalysis.analyzedActualImages,
+          imageCount: visionAnalysis.imageCount,
+          rejectedAttachments: rejectedImageAttachments.length > 0 ? rejectedImageAttachments : undefined,
+        },
+        cooldown_reason: null,
+        relationship: {
+          id: relationship.id,
+          userId: relationship.userId,
+          personaId: relationship.personaId,
+          friendship_score: relationship.friendship_score,
+          tier: relationship.tier,
+          current_mood: relationship.current_mood,
+          cooldown_until: relationship.cooldown_until,
+          offense_tier: relationship.offense_tier,
+        },
+        evaluation: heuristicSentimentEvaluation("", {
+          name: persona.name,
+          temperament: persona.temperament,
+          base_triggers: persona.base_triggers,
+          current_mood: relationship.current_mood,
+          tier: relationship.tier,
+          friendship_score: relationship.friendship_score,
+          offense_tier: relationship.offense_tier,
+          boundaries: relationship.boundaries.map((b) => ({
+            topic: b.topic,
+            flag_color: b.flag_color,
+            notes: b.notes,
+          })),
+        }),
+        is_locked: false,
+        calibration: null,
+      };
+    }
+
+    // Persist compact visual context marker on the user message (hidden in UI, visible to chat history & memory)
+    rawInputList[0].content = appendVisualContextMarker(rawInputList[0].content, visionAnalysis);
+  }
+
+  // Build stored attachment preview (supports single image/audio OR multi-image JSON array)
+  const buildStoredAttachmentPreview = (): string | null => {
+    if (validatedImages.length === 1) {
+      const img = validatedImages[0];
+      return img.dataBase64 && img.dataBase64.length < 1_800_000
+        ? `data:${img.mimeType};base64,${img.dataBase64}`
+        : null;
+    }
+    if (validatedImages.length > 1) {
+      const previews = validatedImages
+        .filter((img) => img.dataBase64 && img.dataBase64.length < 750_000)
+        .map((img) => `data:${img.mimeType};base64,${img.dataBase64}`);
+      if (previews.length > 0) {
+        return JSON.stringify(previews);
+      }
+      return null;
+    }
+    if (
+      nonImageAttachment?.dataBase64 &&
+      nonImageAttachment.mimeType.startsWith("audio/") &&
+      nonImageAttachment.dataBase64.length < 1_500_000
+    ) {
+      return `data:${nonImageAttachment.mimeType};base64,${nonImageAttachment.dataBase64}`;
+    }
+    return null;
+  };
+  const primaryStoredAttachment = validatedImages[0] || nonImageAttachment || null;
+  const storedAttachmentPreview = buildStoredAttachmentPreview();
+  const hasAnyAttachment = validatedImages.length > 0 || Boolean(nonImageAttachment);
+
   // 3. Save each incoming user message individually (scoped strictly to conversation.id)
   const tSaveUserStart = performance.now();
   const savedUserMessages: SavedMessageItem[] = [];
@@ -301,24 +531,22 @@ export async function processUserTurn({
       content: raw.content,
       replyToId: raw.replyToId || null,
       attachmentType:
-        i === 0 && attachment
-          ? attachment.mimeType.startsWith("image/")
+        i === 0 && primaryStoredAttachment
+          ? validatedImages.length > 0
             ? "image"
-            : attachment.mimeType.startsWith("video/")
+            : primaryStoredAttachment.mimeType.startsWith("video/")
             ? "video"
-            : attachment.mimeType.startsWith("audio/")
+            : primaryStoredAttachment.mimeType.startsWith("audio/")
             ? "audio"
             : "document"
           : null,
-      attachmentName: i === 0 && attachment ? attachment.name : null,
-      attachmentPreview:
-        i === 0 &&
-        attachment &&
-        attachment.dataBase64 &&
-        (attachment.mimeType.startsWith("image/") ||
-          (attachment.mimeType.startsWith("audio/") && attachment.dataBase64.length < 1_500_000))
-          ? `data:${attachment.mimeType};base64,${attachment.dataBase64}`
+      attachmentName:
+        i === 0 && primaryStoredAttachment
+          ? validatedImages.length > 1
+            ? validatedImages.map((v) => v.name).join(", ")
+            : primaryStoredAttachment.name
           : null,
+      attachmentPreview: i === 0 ? storedAttachmentPreview : null,
       timestamp: new Date(now.getTime() + i * 50),
     });
     savedUserMessages.push(createdUserMsg as SavedMessageItem);
@@ -345,7 +573,7 @@ export async function processUserTurn({
   const combinedText = rawInputList.map((m) => m.content).join("\n");
   const tSentStart = performance.now();
   const evaluation =
-    attachment && relationship.current_mood === Mood.NEUTRAL
+    hasAnyAttachment && relationship.current_mood === Mood.NEUTRAL
       ? heuristicSentimentEvaluation(combinedText, sentimentContext)
       : await evaluateSentimentWithGemini(combinedText, sentimentContext);
   const aiSentimentMs = Math.round(performance.now() - tSentStart);
@@ -452,7 +680,7 @@ export async function processUserTurn({
   }));
 
   const tReplyStart = performance.now();
-  const assistantRepliesGenerated = attachment
+  const assistantRepliesGenerated = hasAnyAttachment
     ? [
         {
           replyToId: userMessageItems[0]?.id || null,
@@ -463,8 +691,10 @@ export async function processUserTurn({
             evaluation,
             isLockedOut: stateResult.isLocked,
             rejectionReason: stateResult.rejectionReason,
-            attachment,
+            attachment: nonImageAttachment,
+            attachments: validatedImages.length > 0 ? validatedImages : null,
             voiceAnalysis,
+            visionAnalysis,
           }),
         },
       ]
@@ -610,6 +840,17 @@ export async function processUserTurn({
           clarity: voiceAnalysis.clarity,
           confidence: voiceAnalysis.confidence,
           analyzedActualAudio: voiceAnalysis.analyzedActualAudio,
+        }
+      : null,
+    visionAnalysis: visionAnalysis
+      ? {
+          imageCategory: visionAnalysis.imageCategory,
+          clarity: visionAnalysis.clarity,
+          confidence: visionAnalysis.confidence,
+          analyzedActualImages: visionAnalysis.analyzedActualImages,
+          imageCount: visionAnalysis.imageCount,
+          rejectedAttachments:
+            rejectedImageAttachments.length > 0 ? rejectedImageAttachments : undefined,
         }
       : null,
     cooldown_reason: evaluation.cooldown_reason || null,

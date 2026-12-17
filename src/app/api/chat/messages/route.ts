@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedAppUser } from "@/lib/supabase/server";
+import { prisma } from "@/lib/db/client";
 import {
   getPersonaByIdOrName,
   getRawRelationshipState,
@@ -49,6 +50,49 @@ export async function GET(req: NextRequest) {
     console.error("Error in /api/chat/messages GET:", error);
     return NextResponse.json(
       { error: "Failed to load older messages" },
+      { status: 500 }
+    );
+  }
+}
+
+/**
+ * DELETE /api/chat/messages?id=<messageId>&mode=attachment
+ * Lets the authenticated user remove an uploaded image/media attachment from their own message
+ * (strictly scoped to authUser.id so no user can ever touch another user's images).
+ */
+export async function DELETE(req: NextRequest) {
+  try {
+    const authUser = await getAuthenticatedAppUser();
+    if (!authUser) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const messageId = req.nextUrl.searchParams.get("id")?.trim();
+    if (!messageId) {
+      return NextResponse.json({ error: "Message id is required" }, { status: 400 });
+    }
+
+    const updated = await prisma.message.updateMany({
+      where: {
+        id: messageId,
+        userId: authUser.id,
+      },
+      data: {
+        attachmentPreview: null,
+        attachmentName: null,
+        attachmentType: null,
+      },
+    });
+
+    if (updated.count === 0) {
+      return NextResponse.json({ error: "Message not found" }, { status: 404 });
+    }
+
+    return NextResponse.json({ deletedAttachment: true, id: messageId });
+  } catch (error: any) {
+    console.error("Error in /api/chat/messages DELETE:", error);
+    return NextResponse.json(
+      { error: "Failed to remove attachment" },
       { status: 500 }
     );
   }

@@ -127,6 +127,7 @@ export default function BestieChatPage() {
   const [onboardingAiAvatar, setOnboardingAiAvatar] = useState<AiAvatarId>("teddy");
   const [savingProfile, setSavingProfile] = useState(false);
   const pendingAttachmentRef = useRef<PendingAttachment | null>(null);
+  const pendingAttachmentsRef = useRef<PendingAttachment[]>([]);
 
   // Replying & Editing state
   const [replyingTo, setReplyingTo] = useState<MessageItem | null>(null);
@@ -631,10 +632,13 @@ export default function BestieChatPage() {
         }
       : null;
     const currentAttachment = pendingAttachmentRef.current;
+    const currentAttachments = pendingAttachmentsRef.current;
     pendingAttachmentRef.current = null;
+    pendingAttachmentsRef.current = [];
+    const hasAnyAttach = Boolean(currentAttachment) || currentAttachments.length > 0;
 
     try {
-      const isSingleStream = batch.length === 1 && !currentAttachment;
+      const isSingleStream = batch.length === 1 && !hasAnyAttach;
       const res = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -645,14 +649,24 @@ export default function BestieChatPage() {
           personaId: persona?.id,
           conversationId: activeConversationId,
           stream: isSingleStream,
-          attachment: currentAttachment
-            ? {
-                name: currentAttachment.name,
-                mimeType: currentAttachment.mimeType,
-                dataBase64: currentAttachment.dataBase64,
-                textContent: currentAttachment.textContent,
-              }
-            : undefined,
+          attachment:
+            currentAttachments.length <= 1 && currentAttachment
+              ? {
+                  name: currentAttachment.name,
+                  mimeType: currentAttachment.mimeType,
+                  dataBase64: currentAttachment.dataBase64,
+                  textContent: currentAttachment.textContent,
+                }
+              : undefined,
+          attachments:
+            currentAttachments.length > 0
+              ? currentAttachments.map((a) => ({
+                  name: a.name,
+                  mimeType: a.mimeType,
+                  dataBase64: a.dataBase64,
+                  textContent: a.textContent,
+                }))
+              : undefined,
         }),
       });
 
@@ -947,9 +961,45 @@ export default function BestieChatPage() {
     }
   };
 
-  const handleSendMessage = (e?: React.FormEvent, attachment?: PendingAttachment | null) => {
+  const handleDeleteAttachment = async (messageId: string) => {
+    try {
+      const res = await fetch(`/api/chat/messages?id=${encodeURIComponent(messageId)}`, {
+        method: "DELETE",
+      });
+      if (!res.ok) throw new Error("Could not delete image");
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === messageId
+            ? { ...m, attachmentPreview: null, attachmentName: null, attachmentType: null }
+            : m
+        )
+      );
+      setToast("Image removed from chat.");
+    } catch (err: any) {
+      setToast(err.message || "Failed to remove image");
+    }
+  };
+
+  const handleSendMessage = (
+    e?: React.FormEvent,
+    attachment?: PendingAttachment | null,
+    attachmentsList?: PendingAttachment[]
+  ) => {
     if (e) e.preventDefault();
-    const rawText = input.trim() || (attachment ? `Sent ${attachment.name}` : "");
+    const effectiveList =
+      attachmentsList && attachmentsList.length > 0
+        ? attachmentsList
+        : attachment
+        ? [attachment]
+        : [];
+    const primary = effectiveList[0] || null;
+    const rawText =
+      input.trim() ||
+      (effectiveList.length > 1
+        ? `Sent ${effectiveList.length} images`
+        : primary
+        ? `Sent ${primary.name}`
+        : "");
     if (!rawText) return;
 
     const tempId = `temp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -957,28 +1007,37 @@ export default function BestieChatPage() {
       ? { id: replyingTo.id || "", content: replyingTo.content, role: replyingTo.role }
       : null;
 
+    const optimisticPreview =
+      effectiveList.length > 1
+        ? JSON.stringify(effectiveList.map((a) => a.previewUrl).filter(Boolean))
+        : primary?.previewUrl || null;
+
     const optimisticMessage: MessageItem = {
       id: tempId,
       role: "user",
       content: rawText,
-      attachmentType: attachment
-        ? attachment.mimeType.startsWith("image/")
+      attachmentType: primary
+        ? primary.mimeType.startsWith("image/")
           ? "image"
-          : attachment.mimeType.startsWith("video/")
+          : primary.mimeType.startsWith("video/")
           ? "video"
-          : attachment.mimeType.startsWith("audio/")
+          : primary.mimeType.startsWith("audio/")
           ? "audio"
           : "document"
         : null,
-      attachmentName: attachment?.name || null,
-      attachmentPreview: attachment?.previewUrl || null,
+      attachmentName:
+        effectiveList.length > 1
+          ? effectiveList.map((a) => a.name).join(", ")
+          : primary?.name || null,
+      attachmentPreview: optimisticPreview,
       timestamp: new Date(),
       replyToId: replyingTo?.id || null,
       replyTo: replySnapshot,
     };
 
-    if (attachment) {
-      pendingAttachmentRef.current = attachment;
+    if (effectiveList.length > 0) {
+      pendingAttachmentRef.current = primary;
+      pendingAttachmentsRef.current = effectiveList;
     }
 
     setMessages((prev) => [...prev, optimisticMessage]);
@@ -993,7 +1052,7 @@ export default function BestieChatPage() {
       replyToId: replyingTo?.id || null,
       replyTo: replySnapshot,
     });
-    scheduleQueueFlush(Boolean(attachment));
+    scheduleQueueFlush(effectiveList.length > 0);
 
     // After onboarding + 3 sent messages, prompt user to Add Bestie AI to Home Screen (if not already installed)
     if (!showOnboardingModal && typeof window !== "undefined") {
@@ -1377,7 +1436,7 @@ export default function BestieChatPage() {
           onStartEdit={(msg) => {
             setReplyingTo(null);
             setEditingMessage(msg);
-            setInput(msg.content);
+            setInput(msg.content.replace(/\n?\[\[VISUAL_CONTEXT:[\s\S]*?\]\]/g, "").trim());
             setTimeout(() => {
               if (inputRef.current) {
                 inputRef.current.focus();
@@ -1386,6 +1445,7 @@ export default function BestieChatPage() {
               }
             }, 40);
           }}
+          onDeleteAttachment={handleDeleteAttachment}
           onReactMessage={handleReactMessage}
           onFeedbackReply={handleFeedbackReply}
           feedbackMap={feedbackMap}
