@@ -120,15 +120,39 @@ export function heuristicSentimentEvaluation(
     "regret",
     "didn't mean to",
     "did not mean to",
+    "didn't mean it",
+    "did not mean it",
     "pardon",
     "please forgive",
   ];
+  // Also allow sincere banter/misunderstanding clarifications to clear a cooldown
+  const deescalationClarifiers = [
+    "just banter",
+    "a banter",
+    "it's banter",
+    "its banter",
+    "nothing serious",
+    "not serious",
+    "joking",
+    "jokingly",
+    "jokly",
+    "just playing",
+    "was playing",
+    "just kidding",
+    "was kidding",
+    "meant it as a joke",
+    "it was a joke",
+    "just a joke",
+    "no offense",
+  ];
   const hasApologyWord = apologyKeywords.some((w) => lower.includes(w));
+  const hasDeescalationClarifier =
+    context.current_mood === "ANGRY" && deescalationClarifiers.some((w) => lower.includes(w));
 
   let is_apology = false;
   let apology_sincerity = 0;
 
-  if (hasApologyWord) {
+  if (hasApologyWord || hasDeescalationClarifier) {
     is_apology = true;
     const sarcasticMarkers = ["sorry not sorry", "sorry if you felt", "if you're that sensitive"];
     const isSarcastic = sarcasticMarkers.some((m) => lower.includes(m));
@@ -136,7 +160,7 @@ export function heuristicSentimentEvaluation(
     if (isSarcastic) {
       apology_sincerity = 25;
     } else {
-      let score = 85;
+      let score = hasApologyWord ? 85 : 80;
       if (
         lower.includes("please") ||
         lower.includes("nah") ||
@@ -150,9 +174,12 @@ export function heuristicSentimentEvaluation(
     }
   }
 
-  // 2. Playful banter check (distinguish cultural teasing from actual abuse)
+  // 2. Playful banter check (distinguish cultural/friendly teasing from actual abuse)
+  const isAI2 = (context.name || "").toUpperCase().includes("AI-2");
   const playfulIndicators = [
-    "😂", "🤣", "lol", "lmao", "kidding", "joke", "joking", "dey play", "abi", "joor", "guy", "abeg", "wink", "😉"
+    "😂", "🤣", "lol", "lmao", "kidding", "joke", "joking", "jokly", "jokingly",
+    "banter", "dey play", "abi", "joor", "guy", "abeg", "wink", "😉", "friend",
+    "i'm great", "im great", "i'm good", "im good", "haha", "hehe", "nothing serious",
   ];
   const isPlayful = playfulIndicators.some((p) => lower.includes(p));
 
@@ -175,18 +202,20 @@ export function heuristicSentimentEvaluation(
     "hate your guts",
   ];
 
-  const moderateInsults = [
-    "stupid",
-    "idiot",
+  // Genuine hostile insults (removed everyday casual banter words like "fool", "nonsense", "craze", "are you mad")
+  const hostileInsults = [
+    "you are stupid",
+    "you're stupid",
+    "so stupid",
+    "you are an idiot",
+    "you're an idiot",
     "shut up",
-    "dumb",
-    "useless",
-    "pathetic",
-    "fool",
+    "you're useless",
+    "you are useless",
+    "you're pathetic",
+    "you are pathetic",
     "get lost",
-    "nonsense",
-    "are you mad",
-    "craze",
+    "dumbass",
   ];
 
   if (is_apology && apology_sincerity >= 50) {
@@ -203,15 +232,16 @@ export function heuristicSentimentEvaluation(
     sentiment_score = -0.9;
     friendship_delta = -5;
     is_malicious = true;
-  } else if (moderateInsults.some((insult) => lower.includes(insult))) {
-    const matched = moderateInsults.find((insult) => lower.includes(insult)) || "insult";
-    if (isPlayful || lower.includes("you fool 😂") || lower.includes("dey play")) {
+  } else if (hostileInsults.some((insult) => lower.includes(insult))) {
+    const matched = hostileInsults.find((insult) => lower.includes(insult)) || "insult";
+    // AI-2 is thick-skinned and loves roasts/banter — never locks out on casual insults
+    if (isAI2 || isPlayful) {
       offense_tier = 0;
       is_banter = true;
       sentiment_score = 0.3;
       friendship_delta = 1;
     } else {
-      offense_tier = 2;
+      offense_tier = 1;
       triggered_topic = "Verbal Disrespect";
       triggered_quote = matched;
       cooldown_reason = `You said "${matched}". Calling me that crossed my line on respectful communication.`;
@@ -275,9 +305,11 @@ Evaluate the incoming USER MESSAGE against the persona's triggers, active dynami
   - Opinions about your name, style, or conversation (e.g., "AI-1, pretty lame", "that's kinda boring", "what's with you?") are NOT personal abuse. Set offense_tier = 0.
   - General swearing/exclamations of frustration NOT aimed as a personal attack (e.g., "fuck. like i said...", "damn that's crazy") are NOT boundary violations. Set offense_tier = 0.
   - Honest feedback or questions about how you talk ("what do you think, maybe an upgrade", "not act like a bot") are NEVER an offense. Set offense_tier = 0 and is_malicious = false.
-- Distinguish playful cultural teasing (e.g. Nigerian/informal banter like "you dey mad o 😂", "get out joor", "dey play", "na lie", teasing nicknames) from genuinely malicious abuse.
+- Distinguish playful cultural teasing (e.g. Nigerian/informal banter like "I'm great fool", "you dey mad o", "get out joor", "dey play", "na lie", teasing nicknames) from genuinely malicious abuse.
 - Playful banter = offense_tier 0, is_banter true.
-- Only set offense_tier >= 2 for genuine, unambiguous personal attacks or hate/harassment directed AT you (e.g., "you useless fool", "fuck you", "you're an idiot").
+- PERSONA-SPECIFIC RULE FOR AI-2: If Persona Name is "AI-2", remember AI-2 is thick-skinned and enjoys roasts/banter. Casual teasing words ("fool", "idiot", "dumb", "nonsense") are NEVER an offense for AI-2 (offense_tier = 0, is_banter = true). Only severe hate/harassment or dishonesty/manipulation triggers AI-2.
+- DE-ESCALATION & CLARIFICATION: If Current Mood is ANGRY and the user apologizes OR sincerely explains it was a joke/banter/nothing serious (e.g. "it's just banter nothing serious", "I was joking", "didn't mean it like that"), set is_apology = true, apology_sincerity = 85, offense_tier = 0 so the cooldown deactivates immediately.
+- Only set offense_tier >= 2 for genuine, unambiguous malicious personal attacks or hate/harassment directed AT you.
 - WATERED-DOWN APOLOGY RULE vs QUOTED APOLOGIES:
   - Everyday people text "sorry", "im sorry", "my bad", "mb", or "sorry nah". A genuine short apology has apology_sincerity >= 80 and is_apology = true.
   - HOWEVER, if the user is merely QUOTING or questioning the word "sorry" (e.g., "till i say 'i'm sorry'?", "why do I have to say sorry?"), that is NOT an apology — set is_apology = false and apology_sincerity = 0.

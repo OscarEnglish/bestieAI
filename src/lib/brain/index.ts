@@ -719,6 +719,7 @@ export async function finalizeStreamingMessages(params: {
   savedAssistantMessageId: string | null;
   cleanReply: string;
   aiReactionEmoji: string | null;
+  cooldownClearedByReply: boolean;
 }> {
   const { prepared, fullReplyText } = params;
   const { user, persona, relationship, conversation, now, hotKey, userMsgSavePromise } = prepared;
@@ -729,6 +730,25 @@ export async function finalizeStreamingMessages(params: {
   if (reactMatch && reactMatch[1]) {
     aiReactionEmoji = reactMatch[1].trim();
     cleanReply = cleanReply.replace(reactMatch[0], "").trim();
+  }
+
+  // If the AI itself explicitly forgave/de-escalated in its reply, clear the cooldown immediately!
+  const replyIndicatesForgiveness =
+    prepared.stateResult.isLocked &&
+    /\b(we(?:'re| are)? good|we good now|apology accepted|all good|we'?re cool|let'?s move on|no wahala|forgive you|fine,?\s*whatever\.?\s*i'?m here)\b/i.test(
+      cleanReply
+    );
+
+  if (replyIndicatesForgiveness) {
+    prepared.stateResult.isLocked = false;
+    prepared.stateResult.nextMood = Mood.NEUTRAL;
+    prepared.stateResult.nextCooldownUntil = null;
+    prepared.stateResult.nextOffenseTier = 0;
+    await updateRelationshipState(relationship.id, {
+      current_mood: Mood.NEUTRAL,
+      cooldown_until: null,
+      offense_tier: 0,
+    }).catch(() => {});
   }
 
   if (cleanReply) {
@@ -761,6 +781,7 @@ export async function finalizeStreamingMessages(params: {
     savedAssistantMessageId: savedAssistantMsg?.id || null,
     cleanReply,
     aiReactionEmoji,
+    cooldownClearedByReply: replyIndicatesForgiveness,
   };
 }
 
@@ -784,13 +805,22 @@ export async function persistStreamingTurnAfterReply(params: {
   const finalEval = await evaluateSentimentWithGemini(userMessageText, sentimentContext).catch(
     () => prepared.evaluation
   );
+  // If the streaming turn already cleared the cooldown (via apology, banter clarification, or AI forgiveness),
+  // prevent background sentiment re-evaluation from re-locking the user unless it was severe abuse (tier 3).
+  const unlockedDuringTurn =
+    relationship.current_mood === Mood.ANGRY &&
+    !prepared.stateResult.isLocked &&
+    finalEval.offense_tier < 3;
+
   const rawFinalState = computeStateTransition({
-    currentMood: relationship.current_mood,
+    currentMood: unlockedDuringTurn ? Mood.NEUTRAL : relationship.current_mood,
     currentFriendshipScore: relationship.friendship_score,
     currentTier: relationship.tier,
-    currentCooldownUntil: relationship.cooldown_until,
-    currentOffenseTier: relationship.offense_tier,
-    evaluation: finalEval,
+    currentCooldownUntil: unlockedDuringTurn ? null : relationship.cooldown_until,
+    currentOffenseTier: unlockedDuringTurn ? 0 : relationship.offense_tier,
+    evaluation: unlockedDuringTurn
+      ? { ...finalEval, offense_tier: 0, is_malicious: false }
+      : finalEval,
     now,
   });
   const streamXp = applyDailyXpCap({
