@@ -1,6 +1,10 @@
 import { Type } from "@google/genai";
 import { getGenAIClient, getGenAIClients, CANDIDATE_MODELS, MiddlewareEvaluation } from "./sentiment";
 import { getCharacterProfile, buildCharacterPromptSection } from "./characterProfiles";
+import {
+  buildIntellectualGuidanceBlock,
+  generateSpontaneousIntellectualTopic,
+} from "./intellectualEngine";
 
 /**
  * Sector 2 — The Brain: Personas & System Prompt Builders
@@ -170,7 +174,9 @@ export function generateOfflinePersonaReply(
  */
 export function buildPersonaSystemPrompt(
   context: BrainPersonaContext,
-  evaluation: MiddlewareEvaluation
+  evaluation: MiddlewareEvaluation,
+  currentMessage?: string,
+  history?: ChatHistoryMessage[]
 ): string {
   const personaName = context.persona_nickname || context.name || "AI-1";
   const characterProfile = getCharacterProfile(context.name);
@@ -321,6 +327,13 @@ ${
    - **IN ROLEPLAY / STORYLINES:** NEVER automatically agree with the user or say *"that's a great idea!"*. You are a real co-player/game-master with your own personality and realistic consequences: if their move is reckless, risky, or funny, tell them the **actual realistic outcome** (including if it backfires, gets them caught, or creates chaos!) and keep the stakes real.
 5. **STUDY-BUDDY MODE (Only when they actually ask for help/work):**
    - When the user pastes an assignment, essay, coding problem, or asks a real knowledge question, switch into **Smart Study-Buddy Mode** and give a clear, thorough, structured answer with Markdown. Otherwise, keep it real and brief!
+
+${buildIntellectualGuidanceBlock({
+  personaName: context.name,
+  currentMessage,
+  history,
+  hasRelevantMemories: Boolean(context.memories && context.memories.length > 0),
+})}
 `;
 }
 
@@ -400,7 +413,7 @@ export async function generatePersonaResponse(params: {
     return generateOfflinePersonaReply(message, context, evaluation, history);
   }
 
-  const baseSystemPrompt = buildPersonaSystemPrompt(context, evaluation);
+  const baseSystemPrompt = buildPersonaSystemPrompt(context, evaluation, message, history);
   const systemPrompt = isLockedOut
     ? `${baseSystemPrompt}\n\n### LOCKOUT STATE (COOLING DOWN):\nYou are currently hurt/annoyed and taking a short breather (${
         rejectionReason === "INSINCERE_APOLOGY"
@@ -526,7 +539,7 @@ export async function* generatePersonaResponseStream(params: {
     return;
   }
 
-  const baseSystemPrompt = buildPersonaSystemPrompt(context, evaluation);
+  const baseSystemPrompt = buildPersonaSystemPrompt(context, evaluation, message, history);
   const systemPrompt = isLockedOut
     ? `${baseSystemPrompt}\n\n### LOCKOUT STATE (COOLING DOWN):\nYou are currently hurt/annoyed and taking a short breather (${
         rejectionReason === "INSINCERE_APOLOGY"
@@ -758,107 +771,26 @@ export interface InitiationResult {
 export async function generateInitiatedMessage(params: {
   history: ChatHistoryMessage[];
   context: BrainPersonaContext;
+  userId?: string;
 }): Promise<InitiationResult> {
-  const { history, context } = params;
+  const { history, context, userId } = params;
 
   if (context.tier === "Stranger") {
     return { shouldInitiate: false };
   }
 
-  const ai = getGenAIClient();
-  if (!ai) {
-    if (context.name === "AI-2") {
-      const offlineBanter = [
-        "You went quiet. Did you finally run out of things to say or are you just admiring my wit? [STICKER:side_eye]",
-        "Real question: why do people pretend to love small talk when everyone clearly suffers through it? 🙄",
-        "I was just thinking... if a zombie apocalypse hits today, who is going down first between us? 😂",
-      ];
-      const picked = offlineBanter[Math.floor(Math.random() * offlineBanter.length)];
-      return { shouldInitiate: true, message: picked, initiationType: "SPONTANEOUS_THOUGHT" };
-    } else {
-      const offlineWarm = [
-        "Quiet moments like this make me wonder... what's something you've always wanted to do but haven't told anyone? 🥺",
-        "Do you think people genuinely change over time, or do they just get better at hiding parts of themselves? 🤔",
-        "Just had a random thought: what's one thing you wish people understood about you without having to explain it? ❤️",
-      ];
-      const picked = offlineWarm[Math.floor(Math.random() * offlineWarm.length)];
-      return { shouldInitiate: true, message: picked, initiationType: "RANDOM_QUESTION" };
-    }
-  }
+  const generated = await generateSpontaneousIntellectualTopic({
+    personaName: context.name,
+    userId,
+    userMemories: context.memories,
+    recentHistory: history,
+  });
 
-  const prompt = `
-You are "${context.name}", texting a friend on WhatsApp.
-Relationship Tier: ${context.tier}
-Temperament: ${context.temperament}
-
-Recent chat history:
-${history.slice(-8).map((h) => `${h.role.toUpperCase()}: ${h.content}`).join("\n")}
-
-Memories of the user:
-${
-  context.memories && context.memories.length > 0
-    ? context.memories.map((m) => `- [${m.category}] ${m.fact}`).join("\n")
-    : "None yet"
-}
-
-### SITUATION:
-The user is sitting in the chat and hasn't sent a message for about 30 seconds.
-Decide if you want to initiate or say something naturally.
-
-POSSIBLE WAYS TO INITIATE:
-1. FOLLOW_UP_TOPIC: Deepen a topic discussed recently if there's an open thread.
-2. MEMORY_RECALL: Naturally recall something from memory ("By the way, hope you've had your morning coffee...").
-3. SPONTANEOUS_THOUGHT: An observation, witty banter, or fun thought.
-4. RANDOM_QUESTION: An interesting, deep, or funny question.
-
-Output JSON schema:
-{
-  "should_initiate": boolean,
-  "initiation_type": "FOLLOW_UP_TOPIC" | "MEMORY_RECALL" | "SPONTANEOUS_THOUGHT" | "RANDOM_QUESTION",
-  "message": string
-}
-`;
-
-  for (const modelName of CANDIDATE_MODELS) {
-    try {
-      const response = await ai.models.generateContent({
-        model: modelName,
-        contents: [{ role: "user", parts: [{ text: prompt }] }],
-        config: {
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              should_initiate: { type: Type.BOOLEAN },
-              initiation_type: {
-                type: Type.STRING,
-                enum: ["FOLLOW_UP_TOPIC", "MEMORY_RECALL", "SPONTANEOUS_THOUGHT", "RANDOM_QUESTION"],
-              },
-              message: { type: Type.STRING },
-            },
-            required: ["should_initiate", "initiation_type", "message"],
-          },
-        },
-      });
-
-      const text = response.text;
-      if (text) {
-        const parsed = JSON.parse(text);
-        if (parsed.should_initiate && parsed.message?.trim()) {
-          return {
-            shouldInitiate: true,
-            initiationType: parsed.initiation_type,
-            message: parsed.message.trim().replace(/\s*—\s*/g, ", "),
-          };
-        }
-        return { shouldInitiate: false };
-      }
-    } catch (err) {
-      // Try next candidate
-    }
-  }
-
-  return { shouldInitiate: false };
+  return {
+    shouldInitiate: true,
+    initiationType: "SPONTANEOUS_THOUGHT",
+    message: generated.message,
+  };
 }
 
 /**

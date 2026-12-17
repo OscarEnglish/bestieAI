@@ -50,6 +50,7 @@ export * from "./stateMachine";
 export * from "./memory";
 export * from "./memoryRetrieval";
 export * from "./characterProfiles";
+export * from "./intellectualEngine";
 export * from "./personas";
 export * from "./autonomy";
 export * from "./worldFeed";
