@@ -43,6 +43,31 @@ export const CANDIDATE_MODELS = [
   "gemini-3.5-flash",
 ];
 
+export class QuotaExhaustedError extends Error {
+  renewAt: string;
+  constructor(renewAt?: Date) {
+    super("FREE_TIER_QUOTA_EXHAUSTED");
+    this.name = "QuotaExhaustedError";
+    this.renewAt = (renewAt ?? new Date(Date.now() + 60 * 60 * 1000)).toISOString();
+  }
+}
+
+export function isQuotaError(err: any): boolean {
+  const status = err?.status || err?.code;
+  const msg = String(err?.message || "");
+  return status === 429 || /429|RESOURCE_EXHAUSTED|quota|rate limit/i.test(msg);
+}
+
+export function extractRetryDelayMs(err: any): number | null {
+  const msg = String(err?.message || "");
+  const match = msg.match(/retry(?:Delay| in)\s*[:"]?\s*(\d+(?:\.\d+)?)\s*s/i);
+  if (match && match[1]) {
+    const secs = Math.ceil(Number(match[1]));
+    if (secs > 0) return secs * 1000;
+  }
+  return null;
+}
+
 export function getGeminiApiKeys(): string[] {
   const rawList: string[] = [];
 

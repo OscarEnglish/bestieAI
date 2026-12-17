@@ -135,6 +135,7 @@ export interface ChatInputProps {
   input: string;
   setInput: (value: string) => void;
   isLocked: boolean;
+  isQuotaExhausted?: boolean;
   loading: boolean;
   replyingTo: MessageItem | null;
   onCancelReply: () => void;
@@ -155,6 +156,7 @@ export function ChatInput({
   input,
   setInput,
   isLocked,
+  isQuotaExhausted = false,
   loading,
   replyingTo,
   onCancelReply,
@@ -384,6 +386,10 @@ export function ChatInput({
   }, [emojiCategory, emojiSearch]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (isQuotaExhausted) {
+      e.preventDefault();
+      return;
+    }
     const isTouchDevice =
       typeof window !== "undefined" &&
       window.matchMedia("(pointer: coarse)").matches;
@@ -668,8 +674,9 @@ export function ChatInput({
             {/* Emoji / Sticker Tray Button */}
             <button
               type="button"
+              disabled={isQuotaExhausted}
               onClick={() => setShowPicker((prev) => !prev)}
-              className={`p-2 rounded-full transition-colors shrink-0 ${
+              className={`p-2 rounded-full transition-colors shrink-0 disabled:opacity-30 ${
                 showPicker
                   ? "text-emerald-400 bg-white/10"
                   : "text-zinc-400 hover:text-zinc-100 hover:bg-white/5"
@@ -683,6 +690,7 @@ export function ChatInput({
             <textarea
               ref={inputRef}
               rows={1}
+              disabled={isQuotaExhausted}
               value={input}
               onChange={(e) => {
                 setInput(e.target.value);
@@ -691,13 +699,15 @@ export function ChatInput({
               }}
               onKeyDown={handleKeyDown}
               placeholder={
-                editingMessage
+                isQuotaExhausted
+                  ? "Free-tier quota reached. Waiting for renewal..."
+                  : editingMessage
                   ? "Edit your message..."
                   : isLocked
                   ? "Type an apology ('I'm sorry nah')..."
                   : "Message Bestie AI..."
               }
-              className="flex-1 text-base sm:text-sm leading-5 bg-transparent text-zinc-100 placeholder-zinc-500 py-2 focus:outline-none resize-none max-h-36 overflow-y-auto"
+              className="flex-1 text-base sm:text-sm leading-5 bg-transparent text-zinc-100 placeholder-zinc-500 py-2 focus:outline-none resize-none max-h-36 overflow-y-auto disabled:opacity-50"
             />
 
             {!editingMessage && (
@@ -713,8 +723,9 @@ export function ChatInput({
                 />
                 <button
                   type="button"
+                  disabled={isQuotaExhausted}
                   onClick={() => fileInputRef.current?.click()}
-                  className="p-2 rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/5 transition-colors shrink-0"
+                  className="p-2 rounded-full text-zinc-400 hover:text-zinc-100 hover:bg-white/5 transition-colors shrink-0 disabled:opacity-30"
                   title="Attach Photos (up to 4), Video, or Document"
                 >
                   <Paperclip className="w-4 h-4" />
@@ -723,8 +734,9 @@ export function ChatInput({
                 {/* Voice Note Button */}
                 <button
                   type="button"
+                  disabled={isQuotaExhausted}
                   onClick={startRecording}
-                  className="p-2 rounded-full text-zinc-400 hover:text-emerald-400 hover:bg-white/5 transition-colors shrink-0"
+                  className="p-2 rounded-full text-zinc-400 hover:text-emerald-400 hover:bg-white/5 transition-colors shrink-0 disabled:opacity-30"
                   title="Record Voice Note"
                 >
                   <Mic className="w-4 h-4" />
@@ -735,7 +747,7 @@ export function ChatInput({
             {/* Send / Save Edit Button */}
             <button
               type="submit"
-              disabled={loading || (!input.trim() && attachments.length === 0)}
+              disabled={isQuotaExhausted || loading || (!input.trim() && attachments.length === 0)}
               className={`p-2 rounded-full text-white font-medium transition-all disabled:opacity-30 disabled:scale-100 active:scale-90 shrink-0 ${
                 editingMessage
                   ? "bg-emerald-500 hover:bg-emerald-400 text-white"

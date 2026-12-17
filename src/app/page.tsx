@@ -5,6 +5,7 @@ import { Sparkles, Brain, Key, X, ExternalLink, Trash2, Pencil, Check } from "lu
 import { ChatHeader, PersonaInfo } from "@/components/chat/ChatHeader";
 import { MessageList, MessageItem } from "@/components/chat/MessageList";
 import { LockoutBanner } from "@/components/chat/LockoutBanner";
+import { QuotaBanner } from "@/components/chat/QuotaBanner";
 import { ChatInput, PendingAttachment } from "@/components/chat/ChatInput";
 import { CHAT_THEMES, ChatThemeId } from "@/components/chat/themes";
 import { AI_AVATARS, AiAvatarId } from "@/components/chat/avatars";
@@ -96,7 +97,24 @@ export default function BestieChatPage() {
   const [syncingWorld, setSyncingWorld] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [countdown, setCountdown] = useState<string>("");
+  const [quotaRenewAt, setQuotaRenewAt] = useState<string | null>(null);
+  const [quotaCountdown, setQuotaCountdown] = useState<string>("");
   const [viewportHeight, setViewportHeight] = useState<number | null>(null);
+
+  const isQuotaExhausted = Boolean(
+    quotaRenewAt && new Date(quotaRenewAt).getTime() > Date.now()
+  );
+
+  const activateQuotaLockout = (renewAtIso?: string | null) => {
+    const targetIso =
+      renewAtIso && !isNaN(new Date(renewAtIso).getTime())
+        ? renewAtIso
+        : new Date(Date.now() + 60 * 60 * 1000).toISOString();
+    setQuotaRenewAt(targetIso);
+    try {
+      localStorage.setItem("bestie_quota_renew_at", targetIso);
+    } catch {}
+  };
 
   // Modals
   const [showMemoryModal, setShowMemoryModal] = useState(false);
@@ -545,6 +563,47 @@ export default function BestieChatPage() {
     }
   }, [toast]);
 
+  // Restore & track free-tier quota renewal countdown; re-activate Send immediately on renewal
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem("bestie_quota_renew_at");
+      if (saved) {
+        if (new Date(saved).getTime() > Date.now()) {
+          setQuotaRenewAt(saved);
+        } else {
+          localStorage.removeItem("bestie_quota_renew_at");
+        }
+      }
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    if (!quotaRenewAt) {
+      setQuotaCountdown("");
+      return;
+    }
+
+    const updateTimer = () => {
+      const diff = new Date(quotaRenewAt).getTime() - Date.now();
+      if (diff <= 0) {
+        setQuotaRenewAt(null);
+        setQuotaCountdown("");
+        try {
+          localStorage.removeItem("bestie_quota_renew_at");
+        } catch {}
+        setToast("Free-tier quota renewed! You can chat again.");
+        return;
+      }
+      const mins = Math.floor(diff / 60000);
+      const secs = Math.floor((diff % 60000) / 1000);
+      setQuotaCountdown(mins > 0 ? `${mins}m ${secs}s` : `${secs}s`);
+    };
+
+    updateTimer();
+    const timer = setInterval(updateTimer, 1000);
+    return () => clearInterval(timer);
+  }, [quotaRenewAt]);
+
   // Dev Reset
   const handleDevReset = async () => {
     try {
@@ -672,6 +731,11 @@ export default function BestieChatPage() {
 
       if (!res.ok) {
         const errorData = await res.json();
+        if (res.status === 429 || errorData?.quota_exhausted) {
+          activateQuotaLockout(errorData?.renew_at);
+          setIsTyping(false);
+          return;
+        }
         throw new Error(errorData.error || "Failed to send message");
       }
 
@@ -761,6 +825,10 @@ export default function BestieChatPage() {
                 setOffenseTier(payload.relationship.offense_tier || 0);
               }
               if (typeof payload.is_locked === "boolean") setIsLocked(payload.is_locked);
+            } else if (payload.type === "quota_exhausted") {
+              activateQuotaLockout(payload.renew_at);
+              setIsTyping(false);
+              return;
             } else if (payload.type === "error") {
               throw new Error(payload.error || "Stream failed");
             }
@@ -986,6 +1054,7 @@ export default function BestieChatPage() {
     attachmentsList?: PendingAttachment[]
   ) => {
     if (e) e.preventDefault();
+    if (isQuotaExhausted) return;
     const effectiveList =
       attachmentsList && attachmentsList.length > 0
         ? attachmentsList
@@ -1469,11 +1538,17 @@ export default function BestieChatPage() {
           onDevReset={handleDevReset}
         />
 
+        {/* Free-Tier Quota Banner */}
+        {isQuotaExhausted && (
+          <QuotaBanner renewAt={quotaRenewAt} countdown={quotaCountdown} />
+        )}
+
         {/* Sector 4 Component 4: ChatInput */}
         <ChatInput
           input={input}
           setInput={setInput}
           isLocked={isLocked}
+          isQuotaExhausted={isQuotaExhausted}
           loading={loading}
           replyingTo={replyingTo}
           onCancelReply={() => setReplyingTo(null)}

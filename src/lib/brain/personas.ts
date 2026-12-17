@@ -1,5 +1,13 @@
 import { Type } from "@google/genai";
-import { getGenAIClient, getGenAIClients, CANDIDATE_MODELS, MiddlewareEvaluation } from "./sentiment";
+import {
+  getGenAIClient,
+  getGenAIClients,
+  CANDIDATE_MODELS,
+  MiddlewareEvaluation,
+  QuotaExhaustedError,
+  isQuotaError,
+  extractRetryDelayMs,
+} from "./sentiment";
 import { getCharacterProfile, buildCharacterPromptSection } from "./characterProfiles";
 import {
   buildIntellectualGuidanceBlock,
@@ -498,6 +506,9 @@ export async function generatePersonaResponse(params: {
     }
   }
 
+  let sawQuotaError = false;
+  let retryDelayMs: number | null = null;
+
   for (const model of CANDIDATE_MODELS) {
     for (let keyIdx = 0; keyIdx < clients.length; keyIdx++) {
       const ai = clients[keyIdx];
@@ -526,9 +537,15 @@ export async function generatePersonaResponse(params: {
           return useSearch ? raw : raw.replace(/\s*—\s*/g, ", ");
         }
       } catch (e: any) {
+        if (isQuotaError(e)) {
+          sawQuotaError = true;
+          retryDelayMs = retryDelayMs ?? extractRetryDelayMs(e);
+          console.warn(`Model ${model} (key #${keyIdx + 1}) quota hit (429), rotating...`);
+          continue;
+        }
         const status = e?.status || e?.code;
         const errMsg = String(e?.message || "");
-        if (status === 429 || status === 503 || status === 404 || /429|quota|503|404/i.test(errMsg)) {
+        if (status === 503 || status === 404 || /503|404/i.test(errMsg)) {
           console.warn(`Model ${model} (key #${keyIdx + 1}) unavailable (${status || "err"}), rotating...`);
           continue;
         }
@@ -551,10 +568,18 @@ export async function generatePersonaResponse(params: {
             return fallbackRes.text.trim().replace(/\s*—\s*/g, ", ");
           }
         } catch (retryErr: any) {
+          if (isQuotaError(retryErr)) {
+            sawQuotaError = true;
+            retryDelayMs = retryDelayMs ?? extractRetryDelayMs(retryErr);
+          }
           console.warn(`Persona generation attempt with ${model} (key #${keyIdx + 1}) failed:`, retryErr?.message || e?.message);
         }
       }
     }
+  }
+
+  if (sawQuotaError) {
+    throw new QuotaExhaustedError(new Date(Date.now() + (retryDelayMs ?? 60 * 60 * 1000)));
   }
 
   return generateOfflinePersonaReply(message, context, evaluation, history);
@@ -598,6 +623,9 @@ export async function* generatePersonaResponseStream(params: {
   const chatHistoryFormatted = normalizeGeminiHistory(history.slice(-24));
   const useSearch = needsLiveWebSearch(message);
 
+  let sawQuotaError = false;
+  let retryDelayMs: number | null = null;
+
   for (const model of CANDIDATE_MODELS) {
     for (let keyIdx = 0; keyIdx < clients.length; keyIdx++) {
       const ai = clients[keyIdx];
@@ -628,9 +656,15 @@ export async function* generatePersonaResponseStream(params: {
         }
         if (emitted) return;
       } catch (e: any) {
+        if (isQuotaError(e)) {
+          sawQuotaError = true;
+          retryDelayMs = retryDelayMs ?? extractRetryDelayMs(e);
+          console.warn(`Streaming model ${model} (key #${keyIdx + 1}) quota hit (429), rotating...`);
+          continue;
+        }
         const status = e?.status || e?.code;
         const errMsg = String(e?.message || "");
-        if (status === 429 || status === 503 || status === 404 || /429|quota|503|404/i.test(errMsg)) {
+        if (status === 503 || status === 404 || /503|404/i.test(errMsg)) {
           console.warn(`Streaming model ${model} (key #${keyIdx + 1}) unavailable (${status || "err"}), rotating...`);
           continue;
         }
@@ -654,11 +688,19 @@ export async function* generatePersonaResponseStream(params: {
             }
           }
           if (emittedFallback) return;
-        } catch {
+        } catch (retryErr: any) {
+          if (isQuotaError(retryErr)) {
+            sawQuotaError = true;
+            retryDelayMs = retryDelayMs ?? extractRetryDelayMs(retryErr);
+          }
           console.warn(`Streaming attempt with ${model} (key #${keyIdx + 1}) failed, rotating...`);
         }
       }
     }
+  }
+
+  if (sawQuotaError) {
+    throw new QuotaExhaustedError(new Date(Date.now() + (retryDelayMs ?? 60 * 60 * 1000)));
   }
 
   yield generateOfflinePersonaReply(message, context, evaluation, history);

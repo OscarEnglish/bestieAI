@@ -144,11 +144,22 @@ export async function POST(req: NextRequest) {
               });
             });
           } catch (err: any) {
-            controller.enqueue(
-              encoder.encode(
-                `data: ${JSON.stringify({ type: "error", error: err?.message || "Stream error" })}\n\n`
-              )
-            );
+            if (err?.name === "QuotaExhaustedError") {
+              controller.enqueue(
+                encoder.encode(
+                  `data: ${JSON.stringify({
+                    type: "quota_exhausted",
+                    renew_at: err.renewAt,
+                  })}\n\n`
+                )
+              );
+            } else {
+              controller.enqueue(
+                encoder.encode(
+                  `data: ${JSON.stringify({ type: "error", error: err?.message || "Stream error" })}\n\n`
+                )
+              );
+            }
             controller.close();
           }
         },
@@ -182,6 +193,16 @@ export async function POST(req: NextRequest) {
       { status: 200 }
     );
   } catch (error: any) {
+    if (error?.name === "QuotaExhaustedError") {
+      return NextResponse.json(
+        {
+          error: "Free-tier quota finished.",
+          quota_exhausted: true,
+          renew_at: error.renewAt,
+        },
+        { status: 429 }
+      );
+    }
     console.error("Error in /api/chat POST:", error);
     return NextResponse.json(
       { error: error?.message || "Internal server error" },
