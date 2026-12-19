@@ -7,6 +7,8 @@ import {
   QuotaExhaustedError,
   isQuotaError,
   extractRetryDelayMs,
+  isModelKeyCoolingDown,
+  markModelKeyCooldown,
 } from "./sentiment";
 import { getCharacterProfile, buildCharacterPromptSection } from "./characterProfiles";
 import {
@@ -754,11 +756,13 @@ export async function* generatePersonaResponseStream(params: {
 
   for (const model of CANDIDATE_MODELS) {
     for (let keyIdx = 0; keyIdx < clients.length; keyIdx++) {
+      if (isModelKeyCoolingDown(model, keyIdx)) continue;
       const ai = clients[keyIdx];
       try {
         const configObj: Record<string, any> = {
           systemInstruction: systemPrompt,
           temperature: reasoningPlan.temperature,
+          abortSignal: AbortSignal.timeout(7000),
           ...(useSearch ? { tools: [{ googleSearch: {} }] } : {}),
           ...(priorRefImages.length === 0
             ? { thinkingConfig: { thinkingBudget: reasoningPlan.thinkingBudget } }

@@ -37,11 +37,21 @@ export interface SentimentPersonaContext {
 }
 
 export const CANDIDATE_MODELS = [
-  "gemini-3.5-flash-lite",
-  "gemini-flash-lite-latest",
   "gemini-3.1-flash-lite",
-  "gemini-3.5-flash",
+  "gemini-flash-lite-latest",
 ];
+
+// In-memory cooldown for exhausted/hanging (model + keyIdx) pairs so we don't stall on dead slots
+const slotCooldownUntil = new Map<string, number>();
+
+export function isModelKeyCoolingDown(model: string, keyIdx: number): boolean {
+  const until = slotCooldownUntil.get(`${model}:${keyIdx}`) || 0;
+  return Date.now() < until;
+}
+
+export function markModelKeyCooldown(model: string, keyIdx: number, ms: number = 60_000): void {
+  slotCooldownUntil.set(`${model}:${keyIdx}`, Date.now() + ms);
+}
 
 export class QuotaExhaustedError extends Error {
   renewAt: string;
