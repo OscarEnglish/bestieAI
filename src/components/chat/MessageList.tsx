@@ -116,11 +116,25 @@ export interface MessageListProps {
 }
 
 /**
- * Lightweight inline Markdown formatter for **bold**, `code`, and clean text
+ * Lightweight inline Markdown formatter for [clickable links](https://...), **bold**, `code`, and clean text
  */
 function renderInlineFormatting(text: string): React.ReactNode[] {
-  const tokens = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  const tokens = text.split(/(\[[^\]]+\]\(https?:\/\/[^)\s]+\)|\*\*[^*]+\*\*|`[^`]+`)/g);
   return tokens.map((tok, i) => {
+    const linkMatch = tok.match(/^\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)$/);
+    if (linkMatch) {
+      return (
+        <a
+          key={i}
+          href={linkMatch[2]}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="text-emerald-300 underline decoration-emerald-400/50 hover:text-emerald-200 break-words"
+        >
+          {linkMatch[1]}
+        </a>
+      );
+    }
     if (tok.startsWith("**") && tok.endsWith("**")) {
       return (
         <strong key={i} className="font-semibold text-white">

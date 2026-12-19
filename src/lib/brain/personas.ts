@@ -16,6 +16,11 @@ import {
 import { VoiceAnalysisResult, buildVoicePromptContext } from "./voiceAnalysis";
 import { VisionAnalysisResult, buildVisionPromptContext } from "./visionAnalysis";
 import { buildReasoningPlan, ReasoningPlan } from "./reasoningEngine";
+import {
+  WebResearchResult,
+  extractGeminiGroundingSources,
+  appendVerifiedSourcesFooter,
+} from "./webResearch";
 
 /**
  * Sector 2 — The Brain: Personas & System Prompt Builders
@@ -59,6 +64,7 @@ export interface BrainPersonaContext {
   evolved_persona?: string | null;
   conversation_summary?: string | null;
   multimodal_context?: string | null;
+  web_research?: WebResearchResult | null;
   collectiveUpgrades?: Array<{
     version: number;
     title: string;
@@ -280,6 +286,7 @@ ${context.conversation_summary}
     : ""
 }
 ${context.multimodal_context ? `\n${context.multimodal_context}` : ""}
+${context.web_research?.promptBlock ? `\n${context.web_research.promptBlock}` : ""}
 
 ### ACTIVE DYNAMIC BOUNDARIES
 ${
@@ -472,7 +479,12 @@ export async function generatePersonaResponse(params: {
       }). Reply in 1 short, natural human text (under 15 words) saying you still need a minute to cool off—do NOT use robotic templates or say "crossed my boundary on respect".`
     : baseSystemPrompt;
   const chatHistoryFormatted = normalizeGeminiHistory(history.slice(-24));
-  const useSearch = reasoningPlan.useLiveSearch;
+  const preFetchedSources = context.web_research?.sources || [];
+  // Only invoke Gemini's native googleSearch tool if live research is needed AND wasn't already fulfilled
+  const useSearch =
+    reasoningPlan.useLiveSearch &&
+    context.web_research?.status !== "VERIFIED" &&
+    context.web_research?.status !== "FAILED";
 
   const userParts: any[] = [];
   if (imageAttachments.length > 0) {
@@ -584,7 +596,10 @@ export async function generatePersonaResponse(params: {
 
         if (response.text?.trim()) {
           const raw = response.text.trim();
-          return useSearch ? raw : raw.replace(/\s*—\s*/g, ", ");
+          const groundingSources = useSearch ? extractGeminiGroundingSources(response) : [];
+          const allSources = preFetchedSources.length > 0 ? preFetchedSources : groundingSources;
+          const cleaned = useSearch || preFetchedSources.length > 0 ? raw : raw.replace(/\s*—\s*/g, ", ");
+          return appendVerifiedSourcesFooter(cleaned, allSources);
         }
       } catch (e: any) {
         if (isQuotaError(e)) {
@@ -711,7 +726,12 @@ export async function* generatePersonaResponseStream(params: {
     : baseSystemPrompt;
 
   const chatHistoryFormatted = normalizeGeminiHistory(history.slice(-24));
-  const useSearch = reasoningPlan.useLiveSearch;
+  const preFetchedSources = context.web_research?.sources || [];
+  // Only invoke Gemini's native googleSearch tool if live research is needed AND wasn't already fulfilled
+  const useSearch =
+    reasoningPlan.useLiveSearch &&
+    context.web_research?.status !== "VERIFIED" &&
+    context.web_research?.status !== "FAILED";
 
   const streamUserParts: any[] = [{ text: message }];
   if (priorRefImages.length > 0) {
@@ -755,14 +775,36 @@ export async function* generatePersonaResponseStream(params: {
         });
 
         let emitted = false;
+        let accumulatedStream = "";
+        const streamGroundingSources: ReturnType<typeof extractGeminiGroundingSources> = [];
         for await (const chunk of stream) {
+          if (useSearch) {
+            const found = extractGeminiGroundingSources(chunk);
+            for (const s of found) {
+              if (!streamGroundingSources.some((x) => x.url === s.url)) {
+                streamGroundingSources.push(s);
+              }
+            }
+          }
           const text = chunk.text;
           if (text) {
             emitted = true;
-            yield useSearch ? text : text.replace(/\s*—\s*/g, ", ");
+            const piece = useSearch || preFetchedSources.length > 0 ? text : text.replace(/\s*—\s*/g, ", ");
+            accumulatedStream += piece;
+            yield piece;
           }
         }
-        if (emitted) return;
+        if (emitted) {
+          const finalSources = preFetchedSources.length > 0 ? preFetchedSources : streamGroundingSources;
+          if (finalSources.length > 0 && !/\[[^\]]+\]\(https?:\/\/[^)]+\)/.test(accumulatedStream)) {
+            const footer = `\n\n**Sources:**\n${finalSources
+              .slice(0, 3)
+              .map((s) => `- [${s.title}](${s.url}) (${s.domain})`)
+              .join("\n")}`;
+            yield footer;
+          }
+          return;
+        }
       } catch (e: any) {
         if (isQuotaError(e)) {
           // On free-tier keys, googleSearch grounding can return 429 even when standard streaming has quota.

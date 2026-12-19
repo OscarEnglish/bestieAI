@@ -42,6 +42,7 @@ import {
   VisionAnalysisResult,
 } from "./visionAnalysis";
 import { resolveMultimodalContext } from "./multimodalContext";
+import { performLiveWebResearch } from "./webResearch";
 import {
   generateMultiMessageResponses,
   generatePersonaResponse,
@@ -69,6 +70,7 @@ export * from "./voiceAnalysis";
 export * from "./visionAnalysis";
 export * from "./multimodalContext";
 export * from "./reasoningEngine";
+export * from "./webResearch";
 export * from "./personas";
 export * from "./autonomy";
 export * from "./worldFeed";
@@ -125,6 +127,12 @@ export interface ProcessUserTurnResult {
     referencedImageCount: number;
     accessibleAttachmentCount: number;
     hasUnavailableReference: boolean;
+  } | null;
+  webResearch?: {
+    needed: boolean;
+    status: string;
+    query: string;
+    sourceCount: number;
   } | null;
   cooldown_reason?: string | null;
   timings?: Record<string, number>;
@@ -661,6 +669,13 @@ export async function processUserTurn({
     }),
   ]);
 
+  const webResearch = await performLiveWebResearch({
+    message: combinedText,
+    history: recentHistory,
+    memories: relevantMemories.map((m) => ({ category: m.category, fact: m.fact })),
+    hasAttachments: hasAnyAttachment || multimodalContext.referencedImages.length > 0,
+  });
+
   // 8. Construct BrainPersonaContext for Response Generation
   const brainContext: BrainPersonaContext = {
     id: persona.id,
@@ -695,6 +710,7 @@ export async function processUserTurn({
     evolved_persona: relationship.evolved_persona,
     conversation_summary: conversation.summary || null,
     multimodal_context: multimodalContext.contextBlock || null,
+    web_research: webResearch.needed ? webResearch : null,
     persona_nickname: relationship.persona_nickname,
     user_nickname: relationship.user_nickname || user.username || user.name,
     user_style_summary: user.styleSummary,
@@ -896,6 +912,12 @@ export async function processUserTurn({
       accessibleAttachmentCount: multimodalContext.accessibleAttachmentCount,
       hasUnavailableReference: multimodalContext.hasUnavailableReference,
     },
+    webResearch: {
+      needed: webResearch.needed,
+      status: webResearch.status,
+      query: webResearch.query,
+      sourceCount: webResearch.sources.length,
+    },
     cooldown_reason: evaluation.cooldown_reason || null,
     timings,
     relationship: {
@@ -962,6 +984,7 @@ export async function prepareStreamingTurn(params: {
   conversationId?: string | null;
   message: string;
   replyToId?: string | null;
+  simulateSearchFailure?: boolean;
 }) {
   const tStart = performance.now();
   const tDbReadStart = performance.now();
@@ -1055,6 +1078,14 @@ export async function prepareStreamingTurn(params: {
     }),
   ]);
 
+  const webResearch = await performLiveWebResearch({
+    message: params.message,
+    history: recentHistory,
+    memories: relevantMemories.map((m) => ({ category: m.category, fact: m.fact })),
+    hasAttachments: multimodalContext.referencedImages.length > 0,
+    simulateFailure: Boolean(params.simulateSearchFailure),
+  });
+
   const brainContext: BrainPersonaContext = {
     id: persona.id,
     name: persona.name,
@@ -1088,6 +1119,7 @@ export async function prepareStreamingTurn(params: {
     evolved_persona: relationship.evolved_persona,
     conversation_summary: conversation.summary || null,
     multimodal_context: multimodalContext.contextBlock || null,
+    web_research: webResearch.needed ? webResearch : null,
     persona_nickname: relationship.persona_nickname,
     user_nickname: relationship.user_nickname || user.username || user.name,
     user_style_summary: user.styleSummary,
@@ -1121,6 +1153,7 @@ export async function prepareStreamingTurn(params: {
     now,
     userMsgSavePromise,
     tokenStream,
+    webResearch,
   };
 }
 
