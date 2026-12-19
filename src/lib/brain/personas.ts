@@ -15,6 +15,7 @@ import {
 } from "./intellectualEngine";
 import { VoiceAnalysisResult, buildVoicePromptContext } from "./voiceAnalysis";
 import { VisionAnalysisResult, buildVisionPromptContext } from "./visionAnalysis";
+import { buildReasoningPlan, ReasoningPlan } from "./reasoningEngine";
 
 /**
  * Sector 2 — The Brain: Personas & System Prompt Builders
@@ -187,7 +188,8 @@ export function buildPersonaSystemPrompt(
   context: BrainPersonaContext,
   evaluation: MiddlewareEvaluation,
   currentMessage?: string,
-  history?: ChatHistoryMessage[]
+  history?: ChatHistoryMessage[],
+  reasoningPlan?: ReasoningPlan
 ): string {
   const personaName = context.persona_nickname || context.name || "AI-1";
   const characterProfile = getCharacterProfile(context.name);
@@ -346,15 +348,18 @@ ${buildIntellectualGuidanceBlock({
   history,
   hasRelevantMemories: Boolean(context.memories && context.memories.length > 0),
 })}
-`;
-}
 
-function needsLiveWebSearch(text: string): boolean {
-  const clean = text.trim();
-  if (clean.length > 130) return true;
-  return /\b(who is|what is the latest|latest news|current price|weather in|match score|explain how|define |assignment|essay|202[5-9]|bored|bring up a topic|keep me busy|something to talk|what's trending|trending|gist|debate|recommend|suggest|news|football|music|movie|afrobeats|premier league|champions league|what happened)\b/i.test(
-    clean
-  );
+${
+  (
+    reasoningPlan ||
+    buildReasoningPlan({
+      message: currentMessage || "",
+      personaName: context.name,
+      history,
+    })
+  ).guidanceBlock
+}
+`;
 }
 
 export interface ChatAttachment {
@@ -441,15 +446,6 @@ export async function generatePersonaResponse(params: {
     return generateOfflinePersonaReply(message, context, evaluation, history);
   }
 
-  const baseSystemPrompt = buildPersonaSystemPrompt(context, evaluation, message, history);
-  const systemPrompt = isLockedOut
-    ? `${baseSystemPrompt}\n\n### LOCKOUT STATE (COOLING DOWN):\nYou are currently hurt/annoyed and taking a short breather (${
-        rejectionReason === "INSINCERE_APOLOGY"
-          ? "their apology felt fake/insincere"
-          : "they haven't genuinely apologized yet"
-      }). Reply in 1 short, natural human text (under 15 words) saying you still need a minute to cool off—do NOT use robotic templates or say "crossed my boundary on respect".`
-    : baseSystemPrompt;
-  const chatHistoryFormatted = normalizeGeminiHistory(history.slice(-24));
   const allAttachments: ChatAttachment[] = [
     ...(Array.isArray(attachments) ? attachments : []),
     ...(attachment ? [attachment] : []),
@@ -460,7 +456,23 @@ export async function generatePersonaResponse(params: {
   );
   const primaryAttachment = allAttachments[0] || null;
   const hasAnyAttachment = allAttachments.length > 0 || priorRefImages.length > 0;
-  const useSearch = !hasAnyAttachment && needsLiveWebSearch(message);
+  const reasoningPlan = buildReasoningPlan({
+    message,
+    personaName: context.name,
+    history,
+    hasAttachments: hasAnyAttachment,
+  });
+
+  const baseSystemPrompt = buildPersonaSystemPrompt(context, evaluation, message, history, reasoningPlan);
+  const systemPrompt = isLockedOut
+    ? `${baseSystemPrompt}\n\n### LOCKOUT STATE (COOLING DOWN):\nYou are currently hurt/annoyed and taking a short breather (${
+        rejectionReason === "INSINCERE_APOLOGY"
+          ? "their apology felt fake/insincere"
+          : "they haven't genuinely apologized yet"
+      }). Reply in 1 short, natural human text (under 15 words) saying you still need a minute to cool off—do NOT use robotic templates or say "crossed my boundary on respect".`
+    : baseSystemPrompt;
+  const chatHistoryFormatted = normalizeGeminiHistory(history.slice(-24));
+  const useSearch = reasoningPlan.useLiveSearch;
 
   const userParts: any[] = [];
   if (imageAttachments.length > 0) {
@@ -551,9 +563,11 @@ export async function generatePersonaResponse(params: {
       try {
         const configObj: Record<string, any> = {
           systemInstruction: systemPrompt,
-          temperature: useSearch ? 0.7 : 1.0,
+          temperature: reasoningPlan.temperature,
           ...(useSearch ? { tools: [{ googleSearch: {} }] } : {}),
-          ...(!useSearch && !hasAnyAttachment ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
+          ...(!hasAnyAttachment
+            ? { thinkingConfig: { thinkingBudget: reasoningPlan.thinkingBudget } }
+            : {}),
         };
 
         const response = await ai.models.generateContent({
@@ -574,8 +588,37 @@ export async function generatePersonaResponse(params: {
         }
       } catch (e: any) {
         if (isQuotaError(e)) {
-          sawQuotaError = true;
-          retryDelayMs = retryDelayMs ?? extractRetryDelayMs(e);
+          // On free-tier keys, googleSearch grounding can return 429 even when standard generation has quota.
+          // Retry once on this model WITHOUT googleSearch before rotating.
+          if (useSearch) {
+            try {
+              const noSearchRes = await ai.models.generateContent({
+                model,
+                contents: [
+                  ...chatHistoryFormatted,
+                  { role: "user", parts: userParts },
+                ],
+                config: {
+                  systemInstruction: systemPrompt,
+                  temperature: reasoningPlan.temperature,
+                  ...(!hasAnyAttachment
+                    ? { thinkingConfig: { thinkingBudget: reasoningPlan.thinkingBudget } }
+                    : {}),
+                },
+              });
+              if (noSearchRes.text?.trim()) {
+                return noSearchRes.text.trim().replace(/\s*—\s*/g, ", ");
+              }
+            } catch (noSearchErr: any) {
+              if (isQuotaError(noSearchErr)) {
+                sawQuotaError = true;
+                retryDelayMs = retryDelayMs ?? extractRetryDelayMs(noSearchErr);
+              }
+            }
+          } else {
+            sawQuotaError = true;
+            retryDelayMs = retryDelayMs ?? extractRetryDelayMs(e);
+          }
           console.warn(`Model ${model} (key #${keyIdx + 1}) quota hit (429), rotating...`);
           continue;
         }
@@ -648,7 +691,17 @@ export async function* generatePersonaResponseStream(params: {
     return;
   }
 
-  const baseSystemPrompt = buildPersonaSystemPrompt(context, evaluation, message, history);
+  const priorRefImages = (Array.isArray(referencedImages) ? referencedImages : []).filter(
+    (a) => a.mimeType?.startsWith("image/") && a.dataBase64
+  );
+  const reasoningPlan = buildReasoningPlan({
+    message,
+    personaName: context.name,
+    history,
+    hasAttachments: priorRefImages.length > 0,
+  });
+
+  const baseSystemPrompt = buildPersonaSystemPrompt(context, evaluation, message, history, reasoningPlan);
   const systemPrompt = isLockedOut
     ? `${baseSystemPrompt}\n\n### LOCKOUT STATE (COOLING DOWN):\nYou are currently hurt/annoyed and taking a short breather (${
         rejectionReason === "INSINCERE_APOLOGY"
@@ -658,10 +711,7 @@ export async function* generatePersonaResponseStream(params: {
     : baseSystemPrompt;
 
   const chatHistoryFormatted = normalizeGeminiHistory(history.slice(-24));
-  const priorRefImages = (Array.isArray(referencedImages) ? referencedImages : []).filter(
-    (a) => a.mimeType?.startsWith("image/") && a.dataBase64
-  );
-  const useSearch = priorRefImages.length === 0 && needsLiveWebSearch(message);
+  const useSearch = reasoningPlan.useLiveSearch;
 
   const streamUserParts: any[] = [{ text: message }];
   if (priorRefImages.length > 0) {
@@ -688,9 +738,11 @@ export async function* generatePersonaResponseStream(params: {
       try {
         const configObj: Record<string, any> = {
           systemInstruction: systemPrompt,
-          temperature: useSearch ? 0.7 : 1.0,
+          temperature: reasoningPlan.temperature,
           ...(useSearch ? { tools: [{ googleSearch: {} }] } : {}),
-          ...(!useSearch && priorRefImages.length === 0 ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
+          ...(priorRefImages.length === 0
+            ? { thinkingConfig: { thinkingBudget: reasoningPlan.thinkingBudget } }
+            : {}),
         };
 
         const stream = await ai.models.generateContentStream({
@@ -713,8 +765,43 @@ export async function* generatePersonaResponseStream(params: {
         if (emitted) return;
       } catch (e: any) {
         if (isQuotaError(e)) {
-          sawQuotaError = true;
-          retryDelayMs = retryDelayMs ?? extractRetryDelayMs(e);
+          // On free-tier keys, googleSearch grounding can return 429 even when standard streaming has quota.
+          // Retry once on this model WITHOUT googleSearch before rotating.
+          if (useSearch) {
+            try {
+              const noSearchStream = await ai.models.generateContentStream({
+                model,
+                contents: [
+                  ...chatHistoryFormatted,
+                  { role: "user", parts: streamUserParts },
+                ],
+                config: {
+                  systemInstruction: systemPrompt,
+                  temperature: reasoningPlan.temperature,
+                  ...(priorRefImages.length === 0
+                    ? { thinkingConfig: { thinkingBudget: reasoningPlan.thinkingBudget } }
+                    : {}),
+                },
+              });
+              let emittedFallback = false;
+              for await (const chunk of noSearchStream) {
+                const text = chunk.text;
+                if (text) {
+                  emittedFallback = true;
+                  yield text.replace(/\s*—\s*/g, ", ");
+                }
+              }
+              if (emittedFallback) return;
+            } catch (noSearchErr: any) {
+              if (isQuotaError(noSearchErr)) {
+                sawQuotaError = true;
+                retryDelayMs = retryDelayMs ?? extractRetryDelayMs(noSearchErr);
+              }
+            }
+          } else {
+            sawQuotaError = true;
+            retryDelayMs = retryDelayMs ?? extractRetryDelayMs(e);
+          }
           console.warn(`Streaming model ${model} (key #${keyIdx + 1}) quota hit (429), rotating...`);
           continue;
         }

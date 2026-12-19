@@ -68,6 +68,7 @@ export * from "./intellectualEngine";
 export * from "./voiceAnalysis";
 export * from "./visionAnalysis";
 export * from "./multimodalContext";
+export * from "./reasoningEngine";
 export * from "./personas";
 export * from "./autonomy";
 export * from "./worldFeed";
