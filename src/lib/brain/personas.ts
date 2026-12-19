@@ -762,11 +762,8 @@ export async function* generatePersonaResponseStream(params: {
         const configObj: Record<string, any> = {
           systemInstruction: systemPrompt,
           temperature: reasoningPlan.temperature,
-          abortSignal: AbortSignal.timeout(7000),
+          abortSignal: AbortSignal.timeout(15000),
           ...(useSearch ? { tools: [{ googleSearch: {} }] } : {}),
-          ...(priorRefImages.length === 0
-            ? { thinkingConfig: { thinkingBudget: reasoningPlan.thinkingBudget } }
-            : {}),
         };
 
         const stream = await ai.models.generateContentStream({
