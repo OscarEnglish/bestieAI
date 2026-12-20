@@ -22,6 +22,7 @@ import {
   WebResearchResult,
   extractGeminiGroundingSources,
   appendVerifiedSourcesFooter,
+  buildVerifiedSourcesFooter,
 } from "./webResearch";
 
 /**
@@ -481,11 +482,13 @@ export async function generatePersonaResponse(params: {
       }). Reply in 1 short, natural human text (under 15 words) saying you still need a minute to cool off—do NOT use robotic templates or say "crossed my boundary on respect".`
     : baseSystemPrompt;
   const chatHistoryFormatted = normalizeGeminiHistory(history.slice(-24));
-  const preFetchedSources = context.web_research?.sources || [];
-  // Only invoke Gemini's native googleSearch tool if live research is needed AND wasn't already fulfilled
+  const preFetchedSources =
+    context.web_research?.status === "VERIFIED" ? context.web_research.sources : [];
+  // Only invoke Gemini's native googleSearch tool if live research is needed AND wasn't already handled
   const useSearch =
     reasoningPlan.useLiveSearch &&
     context.web_research?.status !== "VERIFIED" &&
+    context.web_research?.status !== "INSUFFICIENT" &&
     context.web_research?.status !== "FAILED";
 
   const userParts: any[] = [];
@@ -746,11 +749,13 @@ export async function* generatePersonaResponseStream(params: {
     : baseSystemPrompt;
 
   const chatHistoryFormatted = normalizeGeminiHistory(history.slice(-24));
-  const preFetchedSources = context.web_research?.sources || [];
-  // Only invoke Gemini's native googleSearch tool if live research is needed AND wasn't already fulfilled
+  const preFetchedSources =
+    context.web_research?.status === "VERIFIED" ? context.web_research.sources : [];
+  // Only invoke Gemini's native googleSearch tool if live research is needed AND wasn't already handled
   const useSearch =
     reasoningPlan.useLiveSearch &&
     context.web_research?.status !== "VERIFIED" &&
+    context.web_research?.status !== "INSUFFICIENT" &&
     context.web_research?.status !== "FAILED";
 
   const streamUserParts: any[] = [{ text: message }];
@@ -823,11 +828,8 @@ export async function* generatePersonaResponseStream(params: {
         }
         if (emitted) {
           const finalSources = preFetchedSources.length > 0 ? preFetchedSources : streamGroundingSources;
-          if (finalSources.length > 0 && !/\[[^\]]+\]\(https?:\/\/[^)]+\)/.test(accumulatedStream)) {
-            const footer = `\n\n**Sources:**\n${finalSources
-              .slice(0, 3)
-              .map((s) => `- [${s.title}](${s.url}) (${s.domain})`)
-              .join("\n")}`;
+          const footer = buildVerifiedSourcesFooter(accumulatedStream, finalSources);
+          if (footer) {
             yield footer;
           }
           return;
