@@ -483,11 +483,14 @@ export async function generatePersonaResponse(params: {
     : baseSystemPrompt;
   const chatHistoryFormatted = normalizeGeminiHistory(history.slice(-24));
   const preFetchedSources =
-    context.web_research?.status === "VERIFIED" ? context.web_research.sources : [];
+    context.web_research?.status === "VERIFIED" || context.web_research?.status === "PARTIAL"
+      ? context.web_research.sources
+      : [];
   // Only invoke Gemini's native googleSearch tool if live research is needed AND wasn't already handled
   const useSearch =
     reasoningPlan.useLiveSearch &&
     context.web_research?.status !== "VERIFIED" &&
+    context.web_research?.status !== "PARTIAL" &&
     context.web_research?.status !== "INSUFFICIENT" &&
     context.web_research?.status !== "FAILED";
 
@@ -750,11 +753,14 @@ export async function* generatePersonaResponseStream(params: {
 
   const chatHistoryFormatted = normalizeGeminiHistory(history.slice(-24));
   const preFetchedSources =
-    context.web_research?.status === "VERIFIED" ? context.web_research.sources : [];
+    context.web_research?.status === "VERIFIED" || context.web_research?.status === "PARTIAL"
+      ? context.web_research.sources
+      : [];
   // Only invoke Gemini's native googleSearch tool if live research is needed AND wasn't already handled
   const useSearch =
     reasoningPlan.useLiveSearch &&
     context.web_research?.status !== "VERIFIED" &&
+    context.web_research?.status !== "PARTIAL" &&
     context.web_research?.status !== "INSUFFICIENT" &&
     context.web_research?.status !== "FAILED";
 
