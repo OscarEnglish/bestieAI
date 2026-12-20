@@ -93,19 +93,20 @@ export function extractRetryDelayMs(err: any): number | null {
 }
 
 export function getGeminiApiKeys(): string[] {
-  const rawList: string[] = [];
-
-  const pushSplit = (val?: string) => {
-    if (!val) return;
-    rawList.push(...val.split(/[,;\r\n\s]+/));
-  };
-
-  pushSplit(process.env.GEMINI_API_KEYS);
-  pushSplit(process.env.GEMINI_API_KEY);
-  pushSplit(process.env.GOOGLE_API_KEY);
+  const rawSources: string[] = [];
+  if (process.env.GEMINI_API_KEYS) rawSources.push(process.env.GEMINI_API_KEYS);
+  if (process.env.GEMINI_API_KEY) rawSources.push(process.env.GEMINI_API_KEY);
+  if (process.env.GOOGLE_API_KEY) rawSources.push(process.env.GOOGLE_API_KEY);
   for (let i = 1; i <= 10; i++) {
-    pushSplit(process.env[`GEMINI_API_KEY_${i}`]);
+    const k = process.env[`GEMINI_API_KEY_${i}`];
+    if (k) rawSources.push(k);
   }
+
+  const combined = rawSources.join("\n");
+  // First extract any genuine Google AI Studio keys (`AIza...`) cleanly, ignoring stray labels/notes
+  const aizaMatches = combined.match(/AIza[0-9A-Za-z_-]{30,}/g) || [];
+  const rawList =
+    aizaMatches.length > 0 ? aizaMatches : combined.split(/[,;\r\n\s]+/);
 
   const seen = new Set<string>();
   const valid: string[] = [];
