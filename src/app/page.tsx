@@ -2370,6 +2370,7 @@ export default function BestieChatPage() {
         personaName={persona?.name || "AI-1"}
         aiAvatar={aiAvatar}
         conversationId={activeConversationId}
+        userName={userNickname}
         onTurnCompleted={(userText, aiReply) => {
           const nowIso = new Date().toISOString();
           setMessages((prev) => [
