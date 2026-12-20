@@ -131,6 +131,13 @@ export interface PendingAttachment {
   previewUrl?: string;
 }
 
+const FORMAT_BUTTONS = [
+  { marker: "*", label: "B", title: "Bold (*text*)", className: "font-bold" },
+  { marker: "_", label: "I", title: "Italic (_text_)", className: "italic font-serif" },
+  { marker: "~", label: "S", title: "Strikethrough (~text~)", className: "line-through" },
+  { marker: "```", label: "</>", title: "Monospace (```text```)", className: "font-mono text-xs" },
+];
+
 export interface ChatInputProps {
   input: string;
   setInput: (value: string) => void;
@@ -183,6 +190,38 @@ export function ChatInput({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const wavRecorderRef = useRef<WavVoiceRecorder | null>(null);
   const recordTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const [hasSelection, setHasSelection] = useState(false);
+
+  /** Wraps the selected text with a WhatsApp marker (*bold*, _italic_, ~strike~, ```mono```). */
+  const applyFormat = (marker: string) => {
+    const el = inputRef.current;
+    if (!el) return;
+    const start = el.selectionStart ?? 0;
+    const end = el.selectionEnd ?? 0;
+    if (end <= start) return;
+    const selected = input.slice(start, end);
+    const core = selected.trim();
+    if (!core) return;
+    const lead = selected.slice(0, selected.indexOf(core));
+    const trail = selected.slice(selected.indexOf(core) + core.length);
+
+    // Tapping the same button again removes the formatting (toggle)
+    const alreadyWrapped =
+      core.length > marker.length * 2 && core.startsWith(marker) && core.endsWith(marker);
+    const replacement = alreadyWrapped
+      ? lead + core.slice(marker.length, core.length - marker.length) + trail
+      : lead + marker + core + marker + trail;
+
+    const next = input.slice(0, start) + replacement + input.slice(end);
+    setInput(next);
+    requestAnimationFrame(() => {
+      el.focus();
+      const selStart = start + lead.length;
+      const selEnd = start + replacement.length - trail.length;
+      el.setSelectionRange(selStart, selEnd);
+      setHasSelection(selEnd > selStart);
+    });
+  };
 
   useEffect(() => {
     return () => {
@@ -389,6 +428,25 @@ export function ChatInput({
     if (isQuotaExhausted) {
       e.preventDefault();
       return;
+    }
+    // Desktop shortcuts like WhatsApp Web: Ctrl/Cmd+B bold, Ctrl/Cmd+I italic, Ctrl/Cmd+Shift+X strike
+    if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+      const key = e.key.toLowerCase();
+      if (key === "b" && !e.shiftKey) {
+        e.preventDefault();
+        applyFormat("*");
+        return;
+      }
+      if (key === "i" && !e.shiftKey) {
+        e.preventDefault();
+        applyFormat("_");
+        return;
+      }
+      if (key === "x" && e.shiftKey) {
+        e.preventDefault();
+        applyFormat("~");
+        return;
+      }
     }
     const isTouchDevice =
       typeof window !== "undefined" &&
@@ -663,7 +721,7 @@ export function ChatInput({
             </div>
           ) : (
           <div
-            className={`flex items-end gap-2 rounded-3xl px-3 py-2 border transition-colors ${
+            className={`relative flex items-end gap-2 rounded-3xl px-3 py-2 border transition-colors ${
               isLocked
                 ? "bg-red-950/25 border-red-500/40"
                 : editingMessage
@@ -671,6 +729,25 @@ export function ChatInput({
                 : theme.inputBg
             }`}
           >
+            {/* WhatsApp-style formatting bar: appears when you select text in the box */}
+            {hasSelection && !isQuotaExhausted && (
+              <div className="absolute -top-11 left-1/2 -translate-x-1/2 z-30 flex items-center gap-0.5 px-1.5 py-1 rounded-full bg-[#233138] border border-white/15 shadow-xl">
+                {FORMAT_BUTTONS.map((btn) => (
+                  <button
+                    key={btn.marker}
+                    type="button"
+                    title={btn.title}
+                    aria-label={btn.title}
+                    onPointerDown={(e) => e.preventDefault()}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => applyFormat(btn.marker)}
+                    className={`min-w-[34px] h-8 px-2 rounded-full text-sm text-zinc-100 hover:bg-white/10 active:bg-white/20 ${btn.className}`}
+                  >
+                    {btn.label}
+                  </button>
+                ))}
+              </div>
+            )}
             {/* Emoji / Sticker Tray Button */}
             <button
               type="button"
@@ -697,6 +774,11 @@ export function ChatInput({
                 e.target.style.height = "auto";
                 e.target.style.height = `${Math.min(e.target.scrollHeight, 144)}px`;
               }}
+              onSelect={(e) => {
+                const el = e.currentTarget;
+                setHasSelection(el.selectionEnd > el.selectionStart);
+              }}
+              onBlur={() => setHasSelection(false)}
               onKeyDown={handleKeyDown}
               placeholder={
                 isQuotaExhausted

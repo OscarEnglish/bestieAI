@@ -117,61 +117,153 @@ export interface MessageListProps {
 }
 
 /**
- * Lightweight inline Markdown formatter for [clickable links](https://...), **bold**, `code`, and clean text
+ * WhatsApp-compatible inline formatter (used for BOTH user and AI bubbles):
+ *   *bold*  **bold**  _italic_  ~strike~  ~~strike~~  `code`  ```mono```
+ *   [label](https://link) and bare https:// links
+ * Markers only count at word boundaries (like WhatsApp), so snake_case, 2*3*4 or emails stay untouched.
+ * No regex lookbehind is used, so older iPhone Safari versions don't crash.
  */
-function renderInlineFormatting(text: string): React.ReactNode[] {
-  const tokens = text.split(/(\[[^\]]+\]\(https?:\/\/[^)\s]+\)|\*\*[^*]+\*\*|`[^`]+`)/g);
-  return tokens.map((tok, i) => {
-    const linkMatch = tok.match(/^\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)$/);
-    if (linkMatch) {
-      return (
+const INLINE_FORMAT_RE =
+  /\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)|```([^`\n]+?)```|`([^`\n]+)`|\*\*([^*\n]+?)\*\*|\*([^*\n]+?)\*|_([^_\n]+?)_|~~([^~\n]+?)~~|~([^~\n]+?)~|(https?:\/\/[^\s<]+)/g;
+
+const WORD_CHAR_RE = /[A-Za-z0-9]/;
+
+function isBoundaryOk(text: string, start: number, end: number, inner: string): boolean {
+  if (!inner || /^\s/.test(inner) || /\s$/.test(inner)) return false;
+  const before = start > 0 ? text[start - 1] : "";
+  const after = end < text.length ? text[end] : "";
+  if (before && WORD_CHAR_RE.test(before)) return false;
+  if (after && WORD_CHAR_RE.test(after)) return false;
+  return true;
+}
+
+export function renderInlineFormatting(text: string, keyPrefix = "f"): React.ReactNode[] {
+  const out: React.ReactNode[] = [];
+  const re = new RegExp(INLINE_FORMAT_RE.source, "g");
+  let buffer = "";
+  let cursor = 0;
+  let k = 0;
+  let m: RegExpExecArray | null;
+
+  const flush = () => {
+    if (buffer) {
+      out.push(<React.Fragment key={`${keyPrefix}-t${k++}`}>{buffer}</React.Fragment>);
+      buffer = "";
+    }
+  };
+
+  while ((m = re.exec(text)) !== null) {
+    const start = m.index;
+    const end = start + m[0].length;
+    const [, linkLabel, linkUrl, mono, code, bold2, bold1, italic, strike2, strike1, bareUrl] = m;
+    const key = `${keyPrefix}-${k++}`;
+    let node: React.ReactNode = null;
+
+    if (linkLabel && linkUrl) {
+      node = (
         <a
-          key={i}
-          href={linkMatch[2]}
+          key={key}
+          href={linkUrl}
           target="_blank"
           rel="noopener noreferrer"
           className="text-emerald-300 underline decoration-emerald-400/50 hover:text-emerald-200 break-words"
         >
-          {linkMatch[1]}
+          {linkLabel}
         </a>
       );
-    }
-    if (tok.startsWith("**") && tok.endsWith("**")) {
-      return (
-        <strong key={i} className="font-semibold text-white">
-          {tok.slice(2, -2)}
-        </strong>
+    } else if (bareUrl) {
+      const cleanUrl = bareUrl.replace(/[.,:;!?)"'\]]+$/, "");
+      const trailing = bareUrl.slice(cleanUrl.length);
+      node = (
+        <React.Fragment key={key}>
+          <a
+            href={cleanUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-emerald-300 underline decoration-emerald-400/50 hover:text-emerald-200 break-all"
+          >
+            {cleanUrl}
+          </a>
+          {trailing}
+        </React.Fragment>
       );
-    }
-    if (tok.startsWith("`") && tok.endsWith("`")) {
-      return (
-        <code
-          key={i}
-          className="px-1.5 py-0.5 rounded bg-black/40 border border-white/10 font-mono text-[12.5px] text-emerald-300"
-        >
-          {tok.slice(1, -1)}
+    } else if (mono !== undefined && isBoundaryOk(text, start, end, mono)) {
+      node = (
+        <code key={key} className="px-1 rounded bg-black/30 font-mono text-[13px]">
+          {mono}
         </code>
       );
+    } else if (code !== undefined && code.trim()) {
+      node = (
+        <code
+          key={key}
+          className="px-1.5 py-0.5 rounded bg-black/40 border border-white/10 font-mono text-[12.5px] text-emerald-300"
+        >
+          {code}
+        </code>
+      );
+    } else if ((bold2 ?? bold1) !== undefined && isBoundaryOk(text, start, end, (bold2 ?? bold1) as string)) {
+      node = (
+        <strong key={key} className="font-bold">
+          {renderInlineFormatting((bold2 ?? bold1) as string, key)}
+        </strong>
+      );
+    } else if (italic !== undefined && isBoundaryOk(text, start, end, italic)) {
+      node = (
+        <em key={key} className="italic">
+          {renderInlineFormatting(italic, key)}
+        </em>
+      );
+    } else if ((strike2 ?? strike1) !== undefined && isBoundaryOk(text, start, end, (strike2 ?? strike1) as string)) {
+      node = (
+        <s key={key} className="line-through opacity-80">
+          {renderInlineFormatting((strike2 ?? strike1) as string, key)}
+        </s>
+      );
     }
-    return <React.Fragment key={i}>{tok}</React.Fragment>;
-  });
+
+    if (node === null) {
+      // Not a valid WhatsApp marker here -> keep the first char as plain text and keep scanning after it
+      buffer += text.slice(cursor, start + 1);
+      cursor = start + 1;
+      re.lastIndex = start + 1;
+      continue;
+    }
+
+    buffer += text.slice(cursor, start);
+    flush();
+    out.push(node);
+    cursor = end;
+  }
+
+  buffer += text.slice(cursor);
+  flush();
+  return out;
 }
 
 /**
- * Clean ChatGPT-style Markdown block renderer (headings, lists, code fences, paragraphs)
+ * Block renderer: paragraphs, > quotes, - / * / 1. lists, ``` code blocks (both),
+ * plus # headings for AI replies only (WhatsApp users don't get headings).
  */
-function MarkdownBody({ content }: { content: string }) {
+function MarkdownBody({ content, variant = "ai" }: { content: string; variant?: "ai" | "user" }) {
+  const isUserVariant = variant === "user";
   const segments = content.split(/(```[\s\S]*?```)/g);
 
   return (
-    <div className="space-y-2.5 text-[14.5px] leading-7 text-zinc-100">
+    <div
+      className={
+        isUserVariant
+          ? "space-y-1 text-[14.5px] leading-relaxed break-words"
+          : "space-y-2.5 text-[14.5px] leading-7 text-zinc-100 break-words"
+      }
+    >
       {segments.map((seg, segIdx) => {
-        if (seg.startsWith("```") && seg.endsWith("```")) {
-          const inner = seg.slice(3, -3).replace(/^[a-zA-Z0-9_-]+\n/, "");
+        if (seg.startsWith("```") && seg.endsWith("```") && seg.length > 6 && seg.includes("\n")) {
+          const inner = seg.slice(3, -3).replace(/^[a-zA-Z0-9_-]+\n/, "").replace(/^\n/, "");
           return (
             <pre
               key={segIdx}
-              className="p-3.5 rounded-xl bg-[#0d0d0d] border border-white/10 overflow-x-auto font-mono text-xs text-zinc-200 leading-relaxed"
+              className="p-3 rounded-xl bg-black/50 border border-white/10 overflow-x-auto font-mono text-xs leading-relaxed"
             >
               <code>{inner}</code>
             </pre>
@@ -180,40 +272,50 @@ function MarkdownBody({ content }: { content: string }) {
 
         const lines = seg.split("\n");
         return (
-          <div key={segIdx} className="space-y-1.5">
+          <div key={segIdx} className={isUserVariant ? "space-y-0.5" : "space-y-1.5"}>
             {lines.map((line, idx) => {
               const trimmed = line.trim();
+              const lk = `${segIdx}-${idx}`;
               if (!trimmed) return <div key={idx} className="h-1" />;
 
-              if (trimmed.startsWith("### ")) {
-                return (
-                  <h4 key={idx} className="text-sm font-bold text-white pt-1.5">
-                    {renderInlineFormatting(trimmed.slice(4))}
-                  </h4>
-                );
+              if (!isUserVariant) {
+                if (trimmed.startsWith("### ")) {
+                  return (
+                    <h4 key={idx} className="text-sm font-bold text-white pt-1.5">
+                      {renderInlineFormatting(trimmed.slice(4), lk)}
+                    </h4>
+                  );
+                }
+                if (trimmed.startsWith("## ")) {
+                  return (
+                    <h3 key={idx} className="text-base font-bold text-white pt-2">
+                      {renderInlineFormatting(trimmed.slice(3), lk)}
+                    </h3>
+                  );
+                }
+                if (trimmed.startsWith("# ")) {
+                  return (
+                    <h2 key={idx} className="text-lg font-bold text-white pt-2">
+                      {renderInlineFormatting(trimmed.slice(2), lk)}
+                    </h2>
+                  );
+                }
               }
-              if (trimmed.startsWith("## ")) {
+
+              // WhatsApp quote: "> text"
+              if (/^>\s?/.test(trimmed)) {
                 return (
-                  <h3 key={idx} className="text-base font-bold text-white pt-2">
-                    {renderInlineFormatting(trimmed.slice(3))}
-                  </h3>
-                );
-              }
-              if (trimmed.startsWith("# ")) {
-                return (
-                  <h2 key={idx} className="text-lg font-bold text-white pt-2">
-                    {renderInlineFormatting(trimmed.slice(2))}
-                  </h2>
+                  <div key={idx} className="border-l-[3px] border-emerald-400/70 pl-2.5 opacity-90">
+                    {renderInlineFormatting(trimmed.replace(/^>\s?/, ""), lk)}
+                  </div>
                 );
               }
 
               if (/^[-*•]\s+/.test(trimmed)) {
                 return (
-                  <div key={idx} className="flex items-start gap-2 pl-2">
-                    <span className="text-emerald-400 mt-1.5 text-xs">•</span>
-                    <span className="flex-1">
-                      {renderInlineFormatting(trimmed.replace(/^[-*•]\s+/, ""))}
-                    </span>
+                  <div key={idx} className="flex items-start gap-2 pl-1.5">
+                    <span className={`${isUserVariant ? "" : "text-emerald-400"} mt-[0.2em] text-xs`}>•</span>
+                    <span className="flex-1">{renderInlineFormatting(trimmed.replace(/^[-*•]\s+/, ""), lk)}</span>
                   </div>
                 );
               }
@@ -222,13 +324,17 @@ function MarkdownBody({ content }: { content: string }) {
               if (numMatch) {
                 return (
                   <div key={idx} className="flex items-start gap-2 pl-1">
-                    <span className="font-semibold text-emerald-400 shrink-0">{numMatch[1]}</span>
-                    <span className="flex-1">{renderInlineFormatting(numMatch[2])}</span>
+                    <span className={`font-semibold shrink-0 ${isUserVariant ? "" : "text-emerald-400"}`}>{numMatch[1]}</span>
+                    <span className="flex-1">{renderInlineFormatting(numMatch[2], lk)}</span>
                   </div>
                 );
               }
 
-              return <p key={idx}>{renderInlineFormatting(line)}</p>;
+              return (
+                <p key={idx} className="whitespace-pre-wrap">
+                  {renderInlineFormatting(line, lk)}
+                </p>
+              );
             })}
           </div>
         );
@@ -415,7 +521,7 @@ export function MessageList({
           </div>
           {textWithoutSticker &&
             (isUser ? (
-              <p className="whitespace-pre-wrap">{textWithoutSticker}</p>
+              <MarkdownBody content={textWithoutSticker} variant="user" />
             ) : (
               <MarkdownBody content={textWithoutSticker} />
             ))}
@@ -424,7 +530,7 @@ export function MessageList({
     }
 
     return isUser ? (
-      <p className="whitespace-pre-wrap text-[14.5px] leading-relaxed">{content}</p>
+      <MarkdownBody content={content} variant="user" />
     ) : (
       <MarkdownBody content={content} />
     );
