@@ -45,6 +45,7 @@ export interface VerifiedSource {
   contentReadable?: boolean;
   extractionSucceeded?: boolean;
   leadReason?: string | null;
+  resultPosition?: number;
 }
 
 export interface RequestedFactSlot {
@@ -96,6 +97,10 @@ export interface TopicResearchOutcome {
   status: "VERIFIED" | "PARTIAL_EVIDENCE" | "INSUFFICIENT" | "FAILED";
   failureCategory?: TopicFailureCategory;
   rawCandidatesCount: number;
+  selectedForExtractionCount?: number;
+  extractionAttemptedCount?: number;
+  extractionSucceededCount?: number;
+  extractionFailedCount?: number;
   verifiedSources: VerifiedSource[];
   unverifiedLeads: VerifiedSource[];
   unresolvedSources: UnresolvedSourceRecord[];
@@ -928,7 +933,6 @@ interface FlowdaSearchOutcome {
   outerCode?: number | string | null;
   dataSuccess?: boolean | null;
   resultCount?: number;
-  extractedCount?: number;
   elapsedMs?: number;
   errorKind?:
     | "missing_key"
@@ -942,52 +946,87 @@ interface FlowdaSearchOutcome {
   errorMessage?: string;
 }
 
-const FLOWDA_SEARCH_ENDPOINT = "https://openapi.flowda.ai/v1/search";
-const FLOWDA_MAX_RESULTS = 3;
-// Compatible with Vercel route maxDuration = 60s while giving inline 3-page extraction adequate time
-const FLOWDA_TIMEOUT_MS = 15000;
-
-function logFlowdaDiagnostic(entry: {
-  flowdaKeyPresent: boolean;
+interface FlowdaExtractItemOutcome {
+  ok: boolean;
+  source: VerifiedSource;
   httpStatus: number | null;
   outerCode: number | string | null;
   dataSuccess: boolean | null;
-  classification: string;
-  resultCount: number;
-  extractedCount: number;
-  errorKind: string | null;
   elapsedMs: number;
-}) {
-  // Strictly non-secret diagnostic log: NEVER logs API key, headers, or user credentials
-  console.log("[WebResearch][Flowda]", JSON.stringify(entry));
+  errorKind:
+    | "none"
+    | "missing_key"
+    | "rate_limited"
+    | "credits_exhausted"
+    | "http_error"
+    | "api_error"
+    | "timeout"
+    | "network_error"
+    | "empty_or_unusable";
+}
+
+const FLOWDA_SEARCH_ENDPOINT = "https://openapi.flowda.ai/v1/search";
+const FLOWDA_EXTRACT_ENDPOINT = "https://openapi.flowda.ai/v1/extract";
+const FLOWDA_MAX_RESULTS = 3;
+const FLOWDA_MAX_EXTRACT_PER_TOPIC = 2;
+const FLOWDA_EXTRACT_CONCURRENCY = 2;
+// Bounded timeouts compatible with Vercel route maxDuration = 60s
+const FLOWDA_SEARCH_TIMEOUT_MS = 7000;
+const FLOWDA_EXTRACT_TIMEOUT_MS = 9000;
+
+function logFlowdaDiagnostic(
+  stage: "FlowdaSearch" | "FlowdaExtract",
+  entry: Record<string, unknown>
+) {
+  // Strictly non-secret diagnostic log: NEVER logs API key, headers, or private user data
+  console.log(`[WebResearch][${stage}]`, JSON.stringify(entry));
 }
 
 /**
- * Primary live web search provider via Flowda Search API (`POST https://openapi.flowda.ai/v1/search`).
+ * Runs async tasks with a strict concurrency ceiling so independent URL extractions
+ * execute concurrently without unbounded fan-out.
+ */
+async function runWithConcurrencyLimit<T, R>(
+  items: T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let nextIdx = 0;
+  const runWorker = async () => {
+    while (nextIdx < items.length) {
+      const idx = nextIdx++;
+      results[idx] = await worker(items[idx], idx);
+    }
+  };
+  const workerCount = Math.min(Math.max(1, limit), items.length);
+  await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+  return results;
+}
+
+/**
+ * Stage 2A — Search-First via Flowda Search API (`POST https://openapi.flowda.ai/v1/search`).
+ * - Uses `extract_content: false`, `source: "web"`, `max_results: 3` (fast discovery only).
  * - Strictly server-side: reads `process.env.FLOWDA_API_KEY` only, never logs or exposes credentials.
- * - Strictly capped at `max_results: 3` and ONE request per topic (zero automatic retry loops).
- * - Validates HTTP status, outer application `code`, `data.success`, and per-item extraction status.
- * - Failed page extractions are preserved as unverified leads (`extractionSucceeded: false`),
- *   never as verified evidence.
+ * - Zero blind retry loops. Validates HTTP status, outer `code === 0`, and `data.success === true`.
+ * - Preserves title, URL, snippet, published date, and 1-based resultPosition for selection.
  */
 async function fetchFlowdaSearch(
   query: string,
-  focusTerms: string[],
-  timeoutMs = FLOWDA_TIMEOUT_MS
+  timeoutMs = FLOWDA_SEARCH_TIMEOUT_MS
 ): Promise<FlowdaSearchOutcome> {
   const t0 = Date.now();
   const apiKey = process.env.FLOWDA_API_KEY?.trim();
   const keyPresent = Boolean(apiKey);
   if (!apiKey) {
     const elapsedMs = Date.now() - t0;
-    logFlowdaDiagnostic({
+    logFlowdaDiagnostic("FlowdaSearch", {
       flowdaKeyPresent: false,
       httpStatus: null,
       outerCode: null,
       dataSuccess: null,
       classification: "missing_credentials",
       resultCount: 0,
-      extractedCount: 0,
       errorKind: "missing_key",
       elapsedMs,
     });
@@ -999,7 +1038,6 @@ async function fetchFlowdaSearch(
       outerCode: null,
       dataSuccess: null,
       resultCount: 0,
-      extractedCount: 0,
       elapsedMs,
       errorKind: "missing_key",
       errorMessage: "Flowda search key not configured.",
@@ -1023,24 +1061,20 @@ async function fetchFlowdaSearch(
         query,
         source: "web",
         max_results: FLOWDA_MAX_RESULTS,
-        extract_content: true,
-        extract_options: {
-          formats: ["markdown"],
-        },
+        extract_content: false,
       }),
     });
     httpStatus = res.status;
 
     if (res.status === 429) {
       const elapsedMs = Date.now() - t0;
-      logFlowdaDiagnostic({
+      logFlowdaDiagnostic("FlowdaSearch", {
         flowdaKeyPresent: keyPresent,
         httpStatus,
         outerCode: null,
         dataSuccess: null,
         classification: "rate_limited",
         resultCount: 0,
-        extractedCount: 0,
         errorKind: "rate_limited",
         elapsedMs,
       });
@@ -1057,14 +1091,13 @@ async function fetchFlowdaSearch(
 
     if (res.status === 402 || res.status === 403 || res.status === 401) {
       const elapsedMs = Date.now() - t0;
-      logFlowdaDiagnostic({
+      logFlowdaDiagnostic("FlowdaSearch", {
         flowdaKeyPresent: keyPresent,
         httpStatus,
         outerCode: null,
         dataSuccess: null,
         classification: res.status === 401 ? "unauthorized" : "credits_exhausted",
         resultCount: 0,
-        extractedCount: 0,
         errorKind: "credits_exhausted",
         elapsedMs,
       });
@@ -1081,14 +1114,13 @@ async function fetchFlowdaSearch(
 
     if (!res.ok) {
       const elapsedMs = Date.now() - t0;
-      logFlowdaDiagnostic({
+      logFlowdaDiagnostic("FlowdaSearch", {
         flowdaKeyPresent: keyPresent,
         httpStatus,
         outerCode: null,
         dataSuccess: null,
         classification: "http_error",
         resultCount: 0,
-        extractedCount: 0,
         errorKind: "http_error",
         elapsedMs,
       });
@@ -1108,14 +1140,13 @@ async function fetchFlowdaSearch(
       payload = await res.json();
     } catch {
       const elapsedMs = Date.now() - t0;
-      logFlowdaDiagnostic({
+      logFlowdaDiagnostic("FlowdaSearch", {
         flowdaKeyPresent: keyPresent,
         httpStatus,
         outerCode: null,
         dataSuccess: null,
         classification: "invalid_json",
         resultCount: 0,
-        extractedCount: 0,
         errorKind: "api_error",
         elapsedMs,
       });
@@ -1130,7 +1161,6 @@ async function fetchFlowdaSearch(
       };
     }
 
-    // Never treat HTTP 200 alone as success: verify outer application `code` and `data.success`
     const outerCode = payload?.code ?? null;
     const outerMsg = typeof payload?.message === "string" ? payload.message : "";
     if (outerCode !== 0) {
@@ -1142,14 +1172,13 @@ async function fetchFlowdaSearch(
           ? "rate_limited"
           : "api_error";
       const elapsedMs = Date.now() - t0;
-      logFlowdaDiagnostic({
+      logFlowdaDiagnostic("FlowdaSearch", {
         flowdaKeyPresent: keyPresent,
         httpStatus,
         outerCode,
         dataSuccess: payload?.data?.success ?? null,
         classification: errorKind,
         resultCount: 0,
-        extractedCount: 0,
         errorKind,
         elapsedMs,
       });
@@ -1170,14 +1199,13 @@ async function fetchFlowdaSearch(
     const dataSuccess = data?.success === true;
     if (!data || !dataSuccess) {
       const elapsedMs = Date.now() - t0;
-      logFlowdaDiagnostic({
+      logFlowdaDiagnostic("FlowdaSearch", {
         flowdaKeyPresent: keyPresent,
         httpStatus,
         outerCode,
         dataSuccess: Boolean(data?.success),
         classification: "data_success_false",
         resultCount: 0,
-        extractedCount: 0,
         errorKind: "api_error",
         elapsedMs,
       });
@@ -1202,14 +1230,13 @@ async function fetchFlowdaSearch(
 
     if (rawItems.length === 0) {
       const elapsedMs = Date.now() - t0;
-      logFlowdaDiagnostic({
+      logFlowdaDiagnostic("FlowdaSearch", {
         flowdaKeyPresent: keyPresent,
         httpStatus,
         outerCode,
         dataSuccess: true,
         classification: "empty_outputs",
         resultCount: 0,
-        extractedCount: 0,
         errorKind: "empty",
         elapsedMs,
       });
@@ -1221,21 +1248,19 @@ async function fetchFlowdaSearch(
         outerCode,
         dataSuccess: true,
         resultCount: 0,
-        extractedCount: 0,
         elapsedMs,
         errorKind: "empty",
       };
     }
 
     const sources: VerifiedSource[] = [];
-    let extractedCount = 0;
-    for (const item of rawItems.slice(0, FLOWDA_MAX_RESULTS)) {
+    rawItems.slice(0, FLOWDA_MAX_RESULTS).forEach((item, idx) => {
       const rawUrl = typeof item?.url === "string" ? item.url.trim() : "";
       const rawTitle = typeof item?.title === "string" ? item.title.trim() : "";
-      if (!rawUrl || !isSafeHttpUrl(rawUrl)) continue;
+      if (!rawUrl || !isSafeHttpUrl(rawUrl)) return;
 
       const title = sanitizeUntrustedWebText(rawTitle || extractDomain(rawUrl), 140);
-      if (!title) continue;
+      if (!title) return;
 
       const rawSearchSnippet =
         typeof item?.snippet === "string"
@@ -1243,7 +1268,7 @@ async function fetchFlowdaSearch(
           : typeof item?.description === "string"
           ? item.description
           : "";
-      const fallbackSnippet = sanitizeUntrustedWebText(rawSearchSnippet || title, 280);
+      const snippet = sanitizeUntrustedWebText(rawSearchSnippet || title, 280);
       const rawPubDate =
         typeof item?.published_date === "string"
           ? item.published_date
@@ -1256,73 +1281,33 @@ async function fetchFlowdaSearch(
       const sourceTier = classifySourceTier(rawUrl, "flowda_search", urlResolved);
       const isPdfUrl = /\.pdf(?:$|[?#])/i.test(rawUrl);
 
-      // Inspect per-item inline extraction result strictly
-      const extractObj = item?.extract ?? item?.extracted ?? null;
-      const extractOkFlag = extractObj?.success === true;
-      const rawMarkdown =
-        typeof extractObj?.outputs?.markdown === "string"
-          ? extractObj.outputs.markdown
-          : typeof extractObj?.markdown === "string"
-          ? extractObj.markdown
-          : typeof extractObj?.content === "string"
-          ? extractObj.content
-          : "";
-
-      const cleanMarkdown = extractOkFlag && rawMarkdown
-        ? sanitizeOfficialMarkdownPreservingTables(rawMarkdown)
-        : "";
-      const extractionSucceeded = extractOkFlag && cleanMarkdown.length >= 90;
-
-      if (extractionSucceeded) {
-        extractedCount++;
-        const extracted = extractStructuredDocSections(cleanMarkdown, focusTerms, 2400);
-        sources.push({
-          title,
-          url: rawUrl,
-          domain: extractDomain(rawUrl),
-          snippet: extracted.excerpt,
-          publishedAt,
-          provider: "flowda_search",
-          urlResolved,
-          sourceTier,
-          isPdf: isPdfUrl,
-          contentReadable: true,
-          extractionSucceeded: true,
-          coverageNote: extracted.coverageNote,
-        });
-      } else {
-        // Failed extraction may remain an unverified lead, NEVER verified evidence
-        sources.push({
-          title,
-          url: rawUrl,
-          domain: extractDomain(rawUrl),
-          snippet: fallbackSnippet,
-          publishedAt,
-          provider: "flowda_search",
-          urlResolved,
-          sourceTier,
-          isPdf: isPdfUrl,
-          contentReadable: false,
-          extractionSucceeded: false,
-          leadReason: isPdfUrl
-            ? "Flowda discovered PDF, but inline extraction did not return readable text"
-            : "Flowda search result found, but inline content extraction failed — unverified lead only",
-          coverageNote:
-            "Flowda inline extraction failed; search snippet only (cannot qualify as verified evidence).",
-        });
-      }
-    }
+      // Search-only stage: extraction has not run yet (`extractionSucceeded: false` until /v1/extract succeeds)
+      sources.push({
+        title,
+        url: rawUrl,
+        domain: extractDomain(rawUrl),
+        snippet,
+        publishedAt,
+        provider: "flowda_search",
+        urlResolved,
+        sourceTier,
+        isPdf: isPdfUrl,
+        contentReadable: false,
+        extractionSucceeded: false,
+        resultPosition: idx + 1,
+        leadReason: "Search result only (not yet extracted)",
+      });
+    });
 
     const elapsedMs = Date.now() - t0;
-    logFlowdaDiagnostic({
+    logFlowdaDiagnostic("FlowdaSearch", {
       flowdaKeyPresent: keyPresent,
       httpStatus,
       outerCode,
       dataSuccess: true,
-      classification: extractedCount > 0 ? "ok_extracted" : "ok_extraction_failed",
+      classification: "ok",
       resultCount: sources.length,
-      extractedCount,
-      errorKind: extractedCount === 0 ? "api_error" : null,
+      errorKind: null,
       elapsedMs,
     });
 
@@ -1334,21 +1319,19 @@ async function fetchFlowdaSearch(
       outerCode,
       dataSuccess: true,
       resultCount: sources.length,
-      extractedCount,
       elapsedMs,
     };
   } catch (err: any) {
     const isAbort = err?.name === "AbortError";
     const errorKind = isAbort ? "timeout" : "network_error";
     const elapsedMs = Date.now() - t0;
-    logFlowdaDiagnostic({
+    logFlowdaDiagnostic("FlowdaSearch", {
       flowdaKeyPresent: keyPresent,
       httpStatus,
       outerCode: null,
       dataSuccess: null,
       classification: errorKind,
       resultCount: 0,
-      extractedCount: 0,
       errorKind,
       elapsedMs,
     });
@@ -1361,6 +1344,258 @@ async function fetchFlowdaSearch(
       errorKind,
       errorMessage: isAbort ? "Flowda search request timed out." : "Flowda search network error.",
     };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Stage 2B — Pre-Extraction Source Selection:
+ * Evaluates Flowda search candidates BEFORE spending extraction calls/credits:
+ * - Deduplicates URLs.
+ * - Rejects aggregator wrappers, generic homepages/portals, and low-relevance/off-topic results.
+ * - Prioritizes PRIMARY official/government/institutional sources, then reputable reporting.
+ * - Selects at most `FLOWDA_MAX_EXTRACT_PER_TOPIC` (2) strong candidates per topic.
+ */
+function selectFlowdaCandidatesForExtraction(
+  searchCandidates: VerifiedSource[],
+  topic: string,
+  query: string
+): { selected: VerifiedSource[]; unselectedLeads: VerifiedSource[] } {
+  const deduped: VerifiedSource[] = [];
+  const seen = new Set<string>();
+  for (const c of searchCandidates) {
+    const norm = c.url.replace(/\/+$/, "").toLowerCase();
+    if (seen.has(norm)) continue;
+    seen.add(norm);
+    deduped.push(c);
+  }
+
+  // Filter out aggregator wrappers & generic homepages before scoring
+  const eligible: VerifiedSource[] = [];
+  const rejected: VerifiedSource[] = [];
+  for (const c of deduped) {
+    if (isAggregatorWrapperUrl(c.url)) {
+      rejected.push(c);
+      continue;
+    }
+    const portalCheck = isGenericHomepageOrPortalUrl(c.url, c.title, c.snippet);
+    if (portalCheck.isGeneric) {
+      rejected.push({
+        ...c,
+        leadReason: portalCheck.reason || "Generic homepage/portal — skipped for extraction",
+      });
+      continue;
+    }
+    eligible.push(c);
+  }
+
+  // Apply existing relevance & authority scoring
+  const scored = scoreAndFilterSources(eligible, topic, query);
+
+  // Prioritize PRIMARY -> SECONDARY_REPUTABLE_DOMAINS -> other non-Wikipedia -> relevanceScore -> resultPosition
+  const rankWeight = (s: VerifiedSource): number => {
+    const host = extractDomain(s.url);
+    if (s.sourceTier === "PRIMARY") return 3;
+    if (SECONDARY_REPUTABLE_DOMAINS.has(host)) return 2;
+    if (host.includes("wikipedia.org")) return 0;
+    return 1;
+  };
+
+  const ranked = scored.slice().sort((a, b) => {
+    const wDiff = rankWeight(b) - rankWeight(a);
+    if (wDiff !== 0) return wDiff;
+    const scoreDiff = (b.relevanceScore || 0) - (a.relevanceScore || 0);
+    if (scoreDiff !== 0) return scoreDiff;
+    return (a.resultPosition || 99) - (b.resultPosition || 99);
+  });
+
+  const selected = ranked.slice(0, FLOWDA_MAX_EXTRACT_PER_TOPIC);
+  const selectedUrls = new Set(selected.map((s) => s.url));
+  const unselectedLeads = [
+    ...ranked.slice(FLOWDA_MAX_EXTRACT_PER_TOPIC).map((s) => ({
+      ...s,
+      leadReason: "Search result not selected for extraction (unverified lead only)",
+    })),
+    ...rejected.filter((r) => !selectedUrls.has(r.url)),
+  ];
+
+  return { selected, unselectedLeads };
+}
+
+/**
+ * Stage 2C — Independent Selective Extraction via Flowda Extract API (`POST https://openapi.flowda.ai/v1/extract`).
+ * - Sends strictly documented parameters: `url`, `formats: ["markdown"]`, `only_main_content: true`.
+ * - Independent bounded timeout per URL so one slow page never blocks or discards other extractions.
+ * - Validates HTTP status, outer `code === 0`, `data.success === true`, requested/final URL, and content quality.
+ * - Never throws; failed extractions are returned cleanly with `extractionSucceeded: false`.
+ */
+async function extractFlowdaUrl(
+  candidate: VerifiedSource,
+  focusTerms: string[],
+  timeoutMs = FLOWDA_EXTRACT_TIMEOUT_MS
+): Promise<FlowdaExtractItemOutcome> {
+  const t0 = Date.now();
+  const apiKey = process.env.FLOWDA_API_KEY?.trim();
+  if (!apiKey) {
+    return {
+      ok: false,
+      source: {
+        ...candidate,
+        extractionSucceeded: false,
+        contentReadable: false,
+        leadReason: "Flowda extraction skipped — API key not configured",
+      },
+      httpStatus: null,
+      outerCode: null,
+      dataSuccess: null,
+      elapsedMs: Date.now() - t0,
+      errorKind: "missing_key",
+    };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let httpStatus: number | null = null;
+
+  const makeFailure = (
+    errorKind: FlowdaExtractItemOutcome["errorKind"],
+    reason: string,
+    outerCode: number | string | null = null,
+    dataSuccess: boolean | null = null
+  ): FlowdaExtractItemOutcome => ({
+    ok: false,
+    source: {
+      ...candidate,
+      extractionSucceeded: false,
+      contentReadable: false,
+      leadReason: reason,
+      coverageNote: "Flowda selective extraction failed; search snippet only (not verified evidence).",
+    },
+    httpStatus,
+    outerCode,
+    dataSuccess,
+    elapsedMs: Date.now() - t0,
+    errorKind,
+  });
+
+  try {
+    const res = await fetch(FLOWDA_EXTRACT_ENDPOINT, {
+      method: "POST",
+      signal: controller.signal,
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify({
+        url: candidate.url,
+        formats: ["markdown"],
+        only_main_content: true,
+      }),
+    });
+    httpStatus = res.status;
+
+    if (res.status === 429) {
+      return makeFailure("rate_limited", "Flowda extraction rate-limited — unverified lead only");
+    }
+    if (res.status === 401 || res.status === 402 || res.status === 403) {
+      return makeFailure("credits_exhausted", "Flowda extraction credits exhausted or unauthorized — unverified lead only");
+    }
+    if (!res.ok) {
+      return makeFailure("http_error", `Flowda extraction returned HTTP ${res.status} — unverified lead only`);
+    }
+
+    let payload: any;
+    try {
+      payload = await res.json();
+    } catch {
+      return makeFailure("api_error", "Flowda extraction returned invalid JSON — unverified lead only");
+    }
+
+    const outerCode = payload?.code ?? null;
+    if (outerCode !== 0) {
+      const msg = typeof payload?.message === "string" ? payload.message.toLowerCase() : "";
+      const errKind: FlowdaExtractItemOutcome["errorKind"] =
+        /credit|quota|balance|insufficient/i.test(msg)
+          ? "credits_exhausted"
+          : /rate|limit|too many/i.test(msg)
+          ? "rate_limited"
+          : "api_error";
+      return makeFailure(
+        errKind,
+        `Flowda extraction returned code ${String(outerCode ?? "unknown")} — unverified lead only`,
+        outerCode,
+        payload?.data?.success ?? null
+      );
+    }
+
+    const data = payload?.data;
+    const dataSuccess = data?.success === true;
+    if (!data || !dataSuccess) {
+      return makeFailure(
+        "api_error",
+        "Flowda extraction data.success was false — unverified lead only",
+        outerCode,
+        Boolean(data?.success)
+      );
+    }
+
+    // Validate requested URL and final URL after redirects
+    const returnedFinalUrl =
+      typeof data.final_url === "string" && isSafeHttpUrl(data.final_url.trim())
+        ? data.final_url.trim()
+        : typeof data.url === "string" && isSafeHttpUrl(data.url.trim())
+        ? data.url.trim()
+        : candidate.url;
+
+    const urlResolved = !isAggregatorWrapperUrl(returnedFinalUrl);
+    const sourceTier = classifySourceTier(returnedFinalUrl, "flowda_search", urlResolved);
+    const rawMarkdown = typeof data?.outputs?.markdown === "string" ? data.outputs.markdown : "";
+    const cleanMarkdown = rawMarkdown ? sanitizeOfficialMarkdownPreservingTables(rawMarkdown) : "";
+
+    // Reject empty or unusable extracted content
+    if (cleanMarkdown.length < 90) {
+      return makeFailure(
+        "empty_or_unusable",
+        "Flowda extraction returned empty or unusable markdown — unverified lead only",
+        outerCode,
+        true
+      );
+    }
+
+    const extracted = extractStructuredDocSections(cleanMarkdown, focusTerms, 2400);
+    const updatedSource: VerifiedSource = {
+      ...candidate,
+      url: returnedFinalUrl,
+      domain: extractDomain(returnedFinalUrl),
+      snippet: extracted.excerpt,
+      urlResolved,
+      sourceTier,
+      isPdf: /\.pdf(?:$|[?#])/i.test(returnedFinalUrl),
+      contentReadable: true,
+      extractionSucceeded: true,
+      leadReason: null,
+      coverageNote: extracted.coverageNote,
+    };
+
+    return {
+      ok: true,
+      source: updatedSource,
+      httpStatus,
+      outerCode,
+      dataSuccess: true,
+      elapsedMs: Date.now() - t0,
+      errorKind: "none",
+    };
+  } catch (err: any) {
+    const isAbort = err?.name === "AbortError";
+    return makeFailure(
+      isAbort ? "timeout" : "network_error",
+      isAbort
+        ? "Flowda extraction timed out for this URL — unverified lead only"
+        : "Flowda extraction network error — unverified lead only"
+    );
   } finally {
     clearTimeout(timer);
   }
@@ -2390,7 +2625,7 @@ async function researchSingleTopic(topicItem: {
     }
   };
 
-  // Pass 1 (Primary): Concise query -> ONE Flowda Search request per topic (max_results: 3, inline markdown, NO retries)
+  // Stage 2A (Search-First): Concise query -> ONE Flowda Search request per topic (`extract_content: false`, max 3 results, 7s timeout)
   // Plus direct official Gemini docs when the topic is a Gemini API docs query.
   const conciseTerms = extractSalientTerms(query);
   const conciseQuery = conciseTerms.slice(0, 6).join(" ") || query;
@@ -2402,26 +2637,86 @@ async function researchSingleTopic(topicItem: {
 
   const [officialDocs, flowdaOutcome] = await Promise.all([
     geminiApiDocsQuery ? safeRun(() => fetchOfficialGeminiApiDocs(`${topic} ${query}`)) : Promise.resolve([]),
-    fetchFlowdaSearch(flowdaQuery, focusTerms),
+    fetchFlowdaSearch(flowdaQuery),
   ]);
 
   if (flowdaOutcome.attempted && !flowdaOutcome.ok) {
     providerErrors++;
   }
 
-  let rawCandidates: VerifiedSource[] = [...officialDocs, ...flowdaOutcome.sources];
-  let filtered = scoreAndFilterSources(rawCandidates, topic, query);
+  // Stage 2B & 2C (Source Selection + Independent Concurrent Selective Extraction, max 2 URLs)
+  let selectedForExtractionCount = 0;
+  let extractionAttemptedCount = 0;
+  let extractionSucceededCount = 0;
+  let extractionFailedCount = 0;
+  let flowdaExtractedSources: VerifiedSource[] = [];
+  let flowdaUnselectedLeads: VerifiedSource[] = [];
 
-  // Check whether primary retrieval (Flowda + officialDocs) already yields qualifying non-homepage readable evidence
-  const primaryResolved = await Promise.all(
-    filtered.slice(0, 4).map((s) => resolveAndEnrichSource(s, focusTerms))
-  );
-  const primaryPartitioned = partitionAndVerifyTopicSources(topic, primaryResolved);
+  if (flowdaOutcome.ok && flowdaOutcome.sources.length > 0) {
+    const { selected, unselectedLeads } = selectFlowdaCandidatesForExtraction(
+      flowdaOutcome.sources,
+      topic,
+      query
+    );
+    selectedForExtractionCount = selected.length;
+    flowdaUnselectedLeads = unselectedLeads;
 
-  // Fallback providers run ONLY when Flowda was unavailable/errored OR primary retrieval produced 0 verified sources.
-  // Flowda is NEVER called a second time (strict 1-request-per-topic limit, zero retry loops).
+    if (selected.length > 0) {
+      extractionAttemptedCount = selected.length;
+      const extractOutcomes = await runWithConcurrencyLimit(
+        selected,
+        FLOWDA_EXTRACT_CONCURRENCY,
+        (candidate) => extractFlowdaUrl(candidate, focusTerms)
+      );
+
+      extractionSucceededCount = extractOutcomes.filter((o) => o.ok).length;
+      extractionFailedCount = extractOutcomes.length - extractionSucceededCount;
+      flowdaExtractedSources = extractOutcomes.map((o) => o.source);
+
+      logFlowdaDiagnostic("FlowdaExtract", {
+        searchResultCount: flowdaOutcome.sources.length,
+        selectedCount: selectedForExtractionCount,
+        extractionAttemptedCount,
+        extractionSucceededCount,
+        extractionFailedCount,
+        individualElapsedMs: extractOutcomes.map((o) => o.elapsedMs),
+        errorKinds: extractOutcomes.filter((o) => !o.ok).map((o) => o.errorKind),
+      });
+    } else {
+      logFlowdaDiagnostic("FlowdaExtract", {
+        searchResultCount: flowdaOutcome.sources.length,
+        selectedCount: 0,
+        extractionAttemptedCount: 0,
+        extractionSucceededCount: 0,
+        extractionFailedCount: 0,
+        individualElapsedMs: [],
+        errorKinds: [],
+      });
+    }
+  }
+
+  let rawCandidates: VerifiedSource[] = [
+    ...officialDocs,
+    ...flowdaExtractedSources,
+    ...flowdaUnselectedLeads,
+  ];
+
+  // Deduplicate primary candidates by canonical final URL before verification
+  const dedupedPrimary: VerifiedSource[] = [];
+  const seenPrimaryUrls = new Set<string>();
+  for (const s of rawCandidates) {
+    const norm = s.url.replace(/\/+$/, "").toLowerCase();
+    if (seenPrimaryUrls.has(norm)) continue;
+    seenPrimaryUrls.add(norm);
+    dedupedPrimary.push(s);
+  }
+
+  const primaryPartitioned = partitionAndVerifyTopicSources(topic, dedupedPrimary);
+
+  // Bounded single-pass fallback ONLY when Flowda search itself was unavailable/errored AND officialDocs yielded 0 verified sources.
+  // Never runs a long multi-pass fallback cascade and never retries Flowda.
   let finalPartitioned = primaryPartitioned;
-  if (primaryPartitioned.verifiedSources.length === 0) {
+  if (!flowdaOutcome.ok && primaryPartitioned.verifiedSources.length === 0) {
     const [bingResults, ddgResults, ddgLiteResults, newsResults] = await Promise.all([
       safeRun(() => fetchBingSearchRss(geminiApiDocsQuery ? `site:ai.google.dev ${conciseQuery}` : officialDocQuery)),
       safeRun(() => fetchDuckDuckGoWeb(geminiApiDocsQuery ? `site:ai.google.dev ${conciseQuery}` : conciseQuery)),
@@ -2437,35 +2732,12 @@ async function researchSingleTopic(topicItem: {
       ...(devDocsQuery ? newsResults.slice(0, 4) : newsResults),
     ];
 
-    filtered = scoreAndFilterSources(rawCandidates, topic, query);
-
-    const hasDirectSpecificCandidate = filtered.some(
-      (s) =>
-        s.urlResolved !== false &&
-        s.sourceTier !== "UNRESOLVED" &&
-        !isGenericHomepageOrPortalUrl(s.url, s.title, s.snippet).isGeneric
-    );
-
-    if (filtered.length === 0 || !hasDirectSpecificCandidate) {
-      const tightQuery = conciseTerms.slice(0, 4).join(" ");
-      const retryQuery = tightQuery && tightQuery.toLowerCase() !== conciseQuery.toLowerCase() ? tightQuery : conciseQuery;
-      const [bingRetry, ddgRetry, ddgLiteRetry, newsRetry, wikiFallback] = await Promise.all([
-        safeRun(() => fetchBingSearchRss(retryQuery)),
-        safeRun(() => fetchDuckDuckGoWeb(retryQuery)),
-        safeRun(() => fetchDuckDuckGoLite(retryQuery)),
-        geminiApiDocsQuery ? Promise.resolve([]) : safeRun(() => fetchGoogleNewsRss(retryQuery)),
-        safeRun(() => fetchWikipediaSearch(retryQuery)),
-      ]);
-      rawCandidates = [...rawCandidates, ...bingRetry, ...ddgRetry, ...ddgLiteRetry, ...newsRetry, ...wikiFallback];
-      filtered = scoreAndFilterSources(rawCandidates, topic, retryQuery);
-    }
-
+    const filtered = scoreAndFilterSources(rawCandidates, topic, query);
     const topSelected = filtered.slice(0, 4);
     const resolvedTop = await Promise.all(
       topSelected.map((s) => resolveAndEnrichSource(s, focusTerms))
     );
 
-    // Deduplicate post-resolution by canonical final URL
     const dedupedResolved: VerifiedSource[] = [];
     const seenFinalUrls = new Set<string>();
     for (const s of resolvedTop) {
@@ -2493,8 +2765,8 @@ async function researchSingleTopic(topicItem: {
     if (flowdaOutcome.errorKind === "credits_exhausted") return "credits_exhausted";
     if (
       flowdaOutcome.ok &&
-      (flowdaOutcome.resultCount || 0) > 0 &&
-      (flowdaOutcome.extractedCount || 0) === 0
+      extractionAttemptedCount > 0 &&
+      extractionSucceededCount === 0
     ) {
       return "extraction_failed";
     }
@@ -2509,6 +2781,10 @@ async function researchSingleTopic(topicItem: {
       status: "FAILED",
       failureCategory: classifyTopicFailure("FAILED"),
       rawCandidatesCount: 0,
+      selectedForExtractionCount,
+      extractionAttemptedCount,
+      extractionSucceededCount,
+      extractionFailedCount,
       verifiedSources: [],
       unverifiedLeads: [],
       unresolvedSources: [],
@@ -2526,6 +2802,10 @@ async function researchSingleTopic(topicItem: {
     status: finalPartitioned.status,
     failureCategory: classifyTopicFailure(finalPartitioned.status),
     rawCandidatesCount: rawCandidates.length,
+    selectedForExtractionCount,
+    extractionAttemptedCount,
+    extractionSucceededCount,
+    extractionFailedCount,
     verifiedSources: finalPartitioned.verifiedSources,
     unverifiedLeads: finalPartitioned.unverifiedLeads,
     unresolvedSources: finalPartitioned.unresolvedSources,
@@ -2623,6 +2903,12 @@ export async function performLiveWebResearch(params: {
     const partialEvidenceCount = topicOutcomes.filter((t) => t.status === "PARTIAL_EVIDENCE").length;
     const failedTopicCount = topicOutcomes.filter((t) => t.status === "FAILED").length;
 
+    const totalSelectedCount = topicOutcomes.reduce((a, t) => a + (t.selectedForExtractionCount || 0), 0);
+    const totalExtractionAttempted = topicOutcomes.reduce((a, t) => a + (t.extractionAttemptedCount || 0), 0);
+    const totalExtractionSucceeded = topicOutcomes.reduce((a, t) => a + (t.extractionSucceededCount || 0), 0);
+    const totalExtractionFailed = topicOutcomes.reduce((a, t) => a + (t.extractionFailedCount || 0), 0);
+    const totalUnresolvedFacts = topicOutcomes.reduce((a, t) => a + (t.unsupportedFactSlots?.length || 0), 0);
+
     if (verifiedTopicCount === 0 && partialEvidenceCount === 0) {
       const overallFailStatus: "FAILED" | "INSUFFICIENT" =
         failedTopicCount === topicOutcomes.length ? "FAILED" : "INSUFFICIENT";
@@ -2633,16 +2919,25 @@ export async function performLiveWebResearch(params: {
           flowdaKeyPresent,
           topicCount: topicOutcomes.length,
           overallStatus: overallFailStatus,
+          selectedCount: totalSelectedCount,
+          extractionAttemptedCount: totalExtractionAttempted,
+          extractionSucceededCount: totalExtractionSucceeded,
+          extractionFailedCount: totalExtractionFailed,
           verifiedCount: 0,
           unverifiedLeadsCount: allUnverifiedLeads.length,
           unresolvedCount: allUnresolvedSources.length,
+          unresolvedFactCount: totalUnresolvedFacts,
           elapsedMs: Date.now() - tPipelineStart,
           topics: topicOutcomes.map((t) => ({
             status: t.status,
             failureCategory: t.failureCategory || "insufficient_evidence",
+            selected: t.selectedForExtractionCount || 0,
+            extractedOk: t.extractionSucceededCount || 0,
+            extractedFailed: t.extractionFailedCount || 0,
             verified: t.verifiedSources.length,
             leads: t.unverifiedLeads.length,
             unresolved: t.unresolvedSources.length,
+            unresolvedFacts: t.unsupportedFactSlots?.length || 0,
           })),
         })
       );
@@ -2669,16 +2964,25 @@ export async function performLiveWebResearch(params: {
         flowdaKeyPresent,
         topicCount: topicOutcomes.length,
         overallStatus,
+        selectedCount: totalSelectedCount,
+        extractionAttemptedCount: totalExtractionAttempted,
+        extractionSucceededCount: totalExtractionSucceeded,
+        extractionFailedCount: totalExtractionFailed,
         verifiedCount: allVerifiedSources.length,
         unverifiedLeadsCount: allUnverifiedLeads.length,
         unresolvedCount: allUnresolvedSources.length,
+        unresolvedFactCount: totalUnresolvedFacts,
         elapsedMs: Date.now() - tPipelineStart,
         topics: topicOutcomes.map((t) => ({
           status: t.status,
           failureCategory: t.failureCategory || "none",
+          selected: t.selectedForExtractionCount || 0,
+          extractedOk: t.extractionSucceededCount || 0,
+          extractedFailed: t.extractionFailedCount || 0,
           verified: t.verifiedSources.length,
           leads: t.unverifiedLeads.length,
           unresolved: t.unresolvedSources.length,
+          unresolvedFacts: t.unsupportedFactSlots?.length || 0,
         })),
       })
     );
