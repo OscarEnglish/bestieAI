@@ -669,11 +669,13 @@ export async function processUserTurn({
     }),
   ]);
 
+  // Only fresh current-turn uploaded attachments suppress live web research;
+  // historical multimodal references must never silently disable web research.
   const webResearch = await performLiveWebResearch({
     message: combinedText,
     history: recentHistory,
     memories: relevantMemories.map((m) => ({ category: m.category, fact: m.fact })),
-    hasAttachments: hasAnyAttachment || multimodalContext.referencedImages.length > 0,
+    hasAttachments: hasAnyAttachment,
   });
 
   // 8. Construct BrainPersonaContext for Response Generation
@@ -1078,11 +1080,13 @@ export async function prepareStreamingTurn(params: {
     }),
   ]);
 
+  // Streaming turns have no fresh current-turn uploaded attachments;
+  // historical multimodalContext.referencedImages must NOT disable live web research.
   const webResearch = await performLiveWebResearch({
     message: params.message,
     history: recentHistory,
     memories: relevantMemories.map((m) => ({ category: m.category, fact: m.fact })),
-    hasAttachments: multimodalContext.referencedImages.length > 0,
+    hasAttachments: false,
     simulateFailure: Boolean(params.simulateSearchFailure),
   });
 

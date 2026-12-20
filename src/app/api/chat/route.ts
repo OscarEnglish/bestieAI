@@ -26,6 +26,8 @@ import { Mood } from "@prisma/client";
  * Sector 3 — API Gateways: Chat Gateway
  * Scoped strictly to the authenticated Supabase user.
  */
+export const maxDuration = 60;
+
 export async function POST(req: NextRequest) {
   try {
     const authUser = await getAuthenticatedAppUser({ skipInit: true });
@@ -127,6 +129,11 @@ export async function POST(req: NextRequest) {
                     dbReadsMs: prepared.dbReadsMs,
                     firstTokenMs,
                     totalStreamMs,
+                  },
+                  webResearch: {
+                    needed: prepared.webResearch.needed,
+                    status: prepared.webResearch.status,
+                    sourceCount: prepared.webResearch.sources.length,
                   },
                 })}\n\n`
               )
