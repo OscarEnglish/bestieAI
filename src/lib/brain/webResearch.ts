@@ -27,6 +27,7 @@ export interface VerifiedSource {
   publishedAt?: string | null;
   provider:
     | "official_docs"
+    | "flowda_search"
     | "gemini_grounding"
     | "bing_web_rss"
     | "google_news_rss"
@@ -41,6 +42,7 @@ export interface VerifiedSource {
   publisherName?: string | null;
   isPdf?: boolean;
   contentReadable?: boolean;
+  extractionSucceeded?: boolean;
   leadReason?: string | null;
 }
 
@@ -893,6 +895,264 @@ async function fetchOfficialGeminiApiDocs(rawMessage: string): Promise<VerifiedS
   return fetched.filter((s): s is VerifiedSource => Boolean(s));
 }
 
+interface FlowdaSearchOutcome {
+  attempted: boolean;
+  ok: boolean;
+  sources: VerifiedSource[];
+  errorKind?:
+    | "missing_key"
+    | "rate_limited"
+    | "credits_exhausted"
+    | "http_error"
+    | "api_error"
+    | "timeout"
+    | "network_error"
+    | "empty";
+  errorMessage?: string;
+}
+
+const FLOWDA_SEARCH_ENDPOINT = "https://openapi.flowda.ai/v1/search";
+const FLOWDA_MAX_RESULTS = 3;
+
+/**
+ * Primary live web search provider via Flowda Search API (`POST https://openapi.flowda.ai/v1/search`).
+ * - Strictly server-side: reads `process.env.FLOWDA_API_KEY` only, never logs or exposes credentials.
+ * - Strictly capped at `max_results: 3` and ONE request per topic (zero automatic retry loops).
+ * - Validates HTTP status, outer application `code`, `data.success`, and per-item extraction status.
+ * - Failed page extractions are preserved as unverified leads (`extractionSucceeded: false`),
+ *   never as verified evidence.
+ */
+async function fetchFlowdaSearch(
+  query: string,
+  focusTerms: string[],
+  timeoutMs = 8000
+): Promise<FlowdaSearchOutcome> {
+  const apiKey = process.env.FLOWDA_API_KEY?.trim();
+  if (!apiKey) {
+    return {
+      attempted: false,
+      ok: false,
+      sources: [],
+      errorKind: "missing_key",
+      errorMessage: "Flowda search key not configured.",
+    };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const res = await fetch(FLOWDA_SEARCH_ENDPOINT, {
+      method: "POST",
+      signal: controller.signal,
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify({
+        query,
+        source: "web",
+        max_results: FLOWDA_MAX_RESULTS,
+        extract_content: true,
+        extract_options: {
+          formats: ["markdown"],
+        },
+      }),
+    });
+
+    if (res.status === 429) {
+      return {
+        attempted: true,
+        ok: false,
+        sources: [],
+        errorKind: "rate_limited",
+        errorMessage: "Flowda search rate limit reached.",
+      };
+    }
+
+    if (res.status === 402 || res.status === 403) {
+      return {
+        attempted: true,
+        ok: false,
+        sources: [],
+        errorKind: "credits_exhausted",
+        errorMessage: "Flowda search credits exhausted or unauthorized.",
+      };
+    }
+
+    if (!res.ok) {
+      return {
+        attempted: true,
+        ok: false,
+        sources: [],
+        errorKind: "http_error",
+        errorMessage: `Flowda search returned HTTP ${res.status}.`,
+      };
+    }
+
+    let payload: any;
+    try {
+      payload = await res.json();
+    } catch {
+      return {
+        attempted: true,
+        ok: false,
+        sources: [],
+        errorKind: "api_error",
+        errorMessage: "Flowda search returned invalid JSON.",
+      };
+    }
+
+    // Never treat HTTP 200 alone as success: verify outer application `code` and `data.success`
+    const outerCode = payload?.code;
+    const outerMsg = typeof payload?.message === "string" ? payload.message : "";
+    if (outerCode !== 0) {
+      const lowerMsg = outerMsg.toLowerCase();
+      const errorKind =
+        /credit|quota|balance|insufficient/i.test(lowerMsg)
+          ? "credits_exhausted"
+          : /rate|limit|too many/i.test(lowerMsg)
+          ? "rate_limited"
+          : "api_error";
+      return {
+        attempted: true,
+        ok: false,
+        sources: [],
+        errorKind,
+        errorMessage: `Flowda search returned application error code ${String(outerCode ?? "unknown")}.`,
+      };
+    }
+
+    const data = payload?.data;
+    if (!data || data.success !== true) {
+      return {
+        attempted: true,
+        ok: false,
+        sources: [],
+        errorKind: "api_error",
+        errorMessage: "Flowda search data.success was not true.",
+      };
+    }
+
+    const rawItems: any[] = Array.isArray(data.outputs)
+      ? data.outputs
+      : Array.isArray(data.results)
+      ? data.results
+      : [];
+
+    if (rawItems.length === 0) {
+      return {
+        attempted: true,
+        ok: true,
+        sources: [],
+        errorKind: "empty",
+      };
+    }
+
+    const sources: VerifiedSource[] = [];
+    for (const item of rawItems.slice(0, FLOWDA_MAX_RESULTS)) {
+      const rawUrl = typeof item?.url === "string" ? item.url.trim() : "";
+      const rawTitle = typeof item?.title === "string" ? item.title.trim() : "";
+      if (!rawUrl || !isSafeHttpUrl(rawUrl)) continue;
+
+      const title = sanitizeUntrustedWebText(rawTitle || extractDomain(rawUrl), 140);
+      if (!title) continue;
+
+      const rawSearchSnippet =
+        typeof item?.snippet === "string"
+          ? item.snippet
+          : typeof item?.description === "string"
+          ? item.description
+          : "";
+      const fallbackSnippet = sanitizeUntrustedWebText(rawSearchSnippet || title, 280);
+      const rawPubDate =
+        typeof item?.published_date === "string"
+          ? item.published_date
+          : typeof item?.publishedAt === "string"
+          ? item.publishedAt
+          : null;
+      const publishedAt = rawPubDate ? sanitizeUntrustedWebText(rawPubDate, 40) : null;
+
+      const urlResolved = !isAggregatorWrapperUrl(rawUrl);
+      const sourceTier = classifySourceTier(rawUrl, "flowda_search", urlResolved);
+      const isPdfUrl = /\.pdf(?:$|[?#])/i.test(rawUrl);
+
+      // Inspect per-item inline extraction result strictly
+      const extractObj = item?.extract ?? item?.extracted ?? null;
+      const extractOkFlag = extractObj?.success === true;
+      const rawMarkdown =
+        typeof extractObj?.outputs?.markdown === "string"
+          ? extractObj.outputs.markdown
+          : typeof extractObj?.markdown === "string"
+          ? extractObj.markdown
+          : typeof extractObj?.content === "string"
+          ? extractObj.content
+          : "";
+
+      const cleanMarkdown = extractOkFlag && rawMarkdown
+        ? sanitizeOfficialMarkdownPreservingTables(rawMarkdown)
+        : "";
+      const extractionSucceeded = extractOkFlag && cleanMarkdown.length >= 90;
+
+      if (extractionSucceeded) {
+        const extracted = extractStructuredDocSections(cleanMarkdown, focusTerms, 2400);
+        sources.push({
+          title,
+          url: rawUrl,
+          domain: extractDomain(rawUrl),
+          snippet: extracted.excerpt,
+          publishedAt,
+          provider: "flowda_search",
+          urlResolved,
+          sourceTier,
+          isPdf: isPdfUrl,
+          contentReadable: true,
+          extractionSucceeded: true,
+          coverageNote: extracted.coverageNote,
+        });
+      } else {
+        // Failed extraction may remain an unverified lead, NEVER verified evidence
+        sources.push({
+          title,
+          url: rawUrl,
+          domain: extractDomain(rawUrl),
+          snippet: fallbackSnippet,
+          publishedAt,
+          provider: "flowda_search",
+          urlResolved,
+          sourceTier,
+          isPdf: isPdfUrl,
+          contentReadable: false,
+          extractionSucceeded: false,
+          leadReason: isPdfUrl
+            ? "Flowda discovered PDF, but inline extraction did not return readable text"
+            : "Flowda search result found, but inline content extraction failed — unverified lead only",
+          coverageNote:
+            "Flowda inline extraction failed; search snippet only (cannot qualify as verified evidence).",
+        });
+      }
+    }
+
+    return {
+      attempted: true,
+      ok: true,
+      sources,
+    };
+  } catch (err: any) {
+    const isAbort = err?.name === "AbortError";
+    return {
+      attempted: true,
+      ok: false,
+      sources: [],
+      errorKind: isAbort ? "timeout" : "network_error",
+      errorMessage: isAbort ? "Flowda search request timed out." : "Flowda search network error.",
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Fetches direct-URL web search results via Bing Search RSS (free, keyless).
  * Unwraps any Bing click-tracking redirect if present and rejects unresolved wrapper URLs.
@@ -1321,6 +1581,17 @@ async function resolveAndEnrichSource(
   // Official docs already have full structured excerpts & direct canonical URLs
   if (src.provider === "official_docs") {
     return { ...src, urlResolved: true, sourceTier: "PRIMARY" };
+  }
+
+  // Flowda already performed inline extraction (or explicitly marked extraction failed):
+  // never trigger additional HTTP extraction fetches for Flowda results.
+  if (src.provider === "flowda_search") {
+    const urlResolved = !isAggregatorWrapperUrl(src.url);
+    return {
+      ...src,
+      urlResolved,
+      sourceTier: classifySourceTier(src.url, "flowda_search", urlResolved),
+    };
   }
 
   const isWrapper = isAggregatorWrapperUrl(src.url);
@@ -1755,6 +2026,18 @@ function partitionAndVerifyTopicSources(
       continue;
     }
 
+    // 3b. Structural gate: Flowda results whose inline content extraction failed remain unverified leads only
+    if (src.provider === "flowda_search" && src.extractionSucceeded === false) {
+      unverifiedLeads.push({
+        ...src,
+        topicLabel: topic,
+        leadReason:
+          src.leadReason ||
+          "Flowda search result found, but inline content extraction failed — unverified lead only",
+      });
+      continue;
+    }
+
     // 4. Wikipedia is NEVER primary verification
     if (src.provider === "wikipedia_web") {
       unverifiedLeads.push({
@@ -1894,72 +2177,98 @@ async function researchSingleTopic(topicItem: {
     }
   };
 
-  // Pass 1: Concise, intent-preserving queries (avoid appending "official" to long queries that collapse Bing RSS)
+  // Pass 1 (Primary): Concise query -> ONE Flowda Search request per topic (max_results: 3, inline markdown, NO retries)
+  // Plus direct official Gemini docs when the topic is a Gemini API docs query.
   const conciseTerms = extractSalientTerms(query);
   const conciseQuery = conciseTerms.slice(0, 6).join(" ") || query;
+  const flowdaQuery = geminiApiDocsQuery ? `site:ai.google.dev ${conciseQuery}` : conciseQuery;
   const officialDocQuery =
     needsOfficialPrimary && conciseTerms.length <= 5 && !/\b(official|release|act|communiqu|policy)\b/i.test(conciseQuery)
       ? `${conciseQuery} official`
       : conciseQuery;
 
-  const [officialDocs, bingResults, ddgResults, ddgLiteResults, newsResults] = await Promise.all([
+  const [officialDocs, flowdaOutcome] = await Promise.all([
     geminiApiDocsQuery ? safeRun(() => fetchOfficialGeminiApiDocs(`${topic} ${query}`)) : Promise.resolve([]),
-    safeRun(() => fetchBingSearchRss(geminiApiDocsQuery ? `site:ai.google.dev ${conciseQuery}` : officialDocQuery)),
-    safeRun(() => fetchDuckDuckGoWeb(geminiApiDocsQuery ? `site:ai.google.dev ${conciseQuery}` : conciseQuery)),
-    safeRun(() => fetchDuckDuckGoLite(geminiApiDocsQuery ? `site:ai.google.dev ${conciseQuery}` : conciseQuery)),
-    geminiApiDocsQuery ? Promise.resolve([]) : safeRun(() => fetchGoogleNewsRss(conciseQuery)),
+    fetchFlowdaSearch(flowdaQuery, focusTerms),
   ]);
 
-  let rawCandidates: VerifiedSource[] = [
-    ...officialDocs,
-    ...bingResults,
-    ...ddgResults,
-    ...ddgLiteResults,
-    ...(devDocsQuery ? newsResults.slice(0, 4) : newsResults),
-  ];
+  if (flowdaOutcome.attempted && !flowdaOutcome.ok) {
+    providerErrors++;
+  }
 
+  let rawCandidates: VerifiedSource[] = [...officialDocs, ...flowdaOutcome.sources];
   let filtered = scoreAndFilterSources(rawCandidates, topic, query);
 
-  // Pass 2 (Recoverable fallback): retry with tighter 4-keyword query when Pass 1 produced zero
-  // direct non-homepage candidates (e.g., only unresolved aggregators or root homepages)
-  const hasDirectSpecificCandidate = filtered.some(
-    (s) =>
-      s.urlResolved !== false &&
-      s.sourceTier !== "UNRESOLVED" &&
-      !isGenericHomepageOrPortalUrl(s.url, s.title, s.snippet).isGeneric
+  // Check whether primary retrieval (Flowda + officialDocs) already yields qualifying non-homepage readable evidence
+  const primaryResolved = await Promise.all(
+    filtered.slice(0, 4).map((s) => resolveAndEnrichSource(s, focusTerms))
   );
-  if (filtered.length === 0 || !hasDirectSpecificCandidate) {
-    const tightQuery = conciseTerms.slice(0, 4).join(" ");
-    const retryQuery = tightQuery && tightQuery.toLowerCase() !== conciseQuery.toLowerCase() ? tightQuery : conciseQuery;
-    const [bingRetry, ddgRetry, ddgLiteRetry, newsRetry, wikiFallback] = await Promise.all([
-      safeRun(() => fetchBingSearchRss(retryQuery)),
-      safeRun(() => fetchDuckDuckGoWeb(retryQuery)),
-      safeRun(() => fetchDuckDuckGoLite(retryQuery)),
-      geminiApiDocsQuery ? Promise.resolve([]) : safeRun(() => fetchGoogleNewsRss(retryQuery)),
-      safeRun(() => fetchWikipediaSearch(retryQuery)),
+  const primaryPartitioned = partitionAndVerifyTopicSources(topic, primaryResolved);
+
+  // Fallback providers run ONLY when Flowda was unavailable/errored OR primary retrieval produced 0 verified sources.
+  // Flowda is NEVER called a second time (strict 1-request-per-topic limit, zero retry loops).
+  let finalPartitioned = primaryPartitioned;
+  if (primaryPartitioned.verifiedSources.length === 0) {
+    const [bingResults, ddgResults, ddgLiteResults, newsResults] = await Promise.all([
+      safeRun(() => fetchBingSearchRss(geminiApiDocsQuery ? `site:ai.google.dev ${conciseQuery}` : officialDocQuery)),
+      safeRun(() => fetchDuckDuckGoWeb(geminiApiDocsQuery ? `site:ai.google.dev ${conciseQuery}` : conciseQuery)),
+      safeRun(() => fetchDuckDuckGoLite(geminiApiDocsQuery ? `site:ai.google.dev ${conciseQuery}` : conciseQuery)),
+      geminiApiDocsQuery ? Promise.resolve([]) : safeRun(() => fetchGoogleNewsRss(conciseQuery)),
     ]);
-    rawCandidates = [...rawCandidates, ...bingRetry, ...ddgRetry, ...ddgLiteRetry, ...newsRetry, ...wikiFallback];
-    filtered = scoreAndFilterSources(rawCandidates, topic, retryQuery);
+
+    rawCandidates = [
+      ...rawCandidates,
+      ...bingResults,
+      ...ddgResults,
+      ...ddgLiteResults,
+      ...(devDocsQuery ? newsResults.slice(0, 4) : newsResults),
+    ];
+
+    filtered = scoreAndFilterSources(rawCandidates, topic, query);
+
+    const hasDirectSpecificCandidate = filtered.some(
+      (s) =>
+        s.urlResolved !== false &&
+        s.sourceTier !== "UNRESOLVED" &&
+        !isGenericHomepageOrPortalUrl(s.url, s.title, s.snippet).isGeneric
+    );
+
+    if (filtered.length === 0 || !hasDirectSpecificCandidate) {
+      const tightQuery = conciseTerms.slice(0, 4).join(" ");
+      const retryQuery = tightQuery && tightQuery.toLowerCase() !== conciseQuery.toLowerCase() ? tightQuery : conciseQuery;
+      const [bingRetry, ddgRetry, ddgLiteRetry, newsRetry, wikiFallback] = await Promise.all([
+        safeRun(() => fetchBingSearchRss(retryQuery)),
+        safeRun(() => fetchDuckDuckGoWeb(retryQuery)),
+        safeRun(() => fetchDuckDuckGoLite(retryQuery)),
+        geminiApiDocsQuery ? Promise.resolve([]) : safeRun(() => fetchGoogleNewsRss(retryQuery)),
+        safeRun(() => fetchWikipediaSearch(retryQuery)),
+      ]);
+      rawCandidates = [...rawCandidates, ...bingRetry, ...ddgRetry, ...ddgLiteRetry, ...newsRetry, ...wikiFallback];
+      filtered = scoreAndFilterSources(rawCandidates, topic, retryQuery);
+    }
+
+    const topSelected = filtered.slice(0, 4);
+    const resolvedTop = await Promise.all(
+      topSelected.map((s) => resolveAndEnrichSource(s, focusTerms))
+    );
+
+    // Deduplicate post-resolution by canonical final URL
+    const dedupedResolved: VerifiedSource[] = [];
+    const seenFinalUrls = new Set<string>();
+    for (const s of resolvedTop) {
+      const norm = s.url.replace(/\/+$/, "").toLowerCase();
+      if (seenFinalUrls.has(norm)) continue;
+      seenFinalUrls.add(norm);
+      dedupedResolved.push(s);
+    }
+
+    finalPartitioned = partitionAndVerifyTopicSources(topic, dedupedResolved);
   }
 
-  // Resolve aggregator redirects & enrich top candidates in parallel (prioritizing direct URLs)
-  const topSelected = filtered.slice(0, 4);
-  const resolvedTop = await Promise.all(
-    topSelected.map((s) => resolveAndEnrichSource(s, focusTerms))
-  );
-
-  // Deduplicate post-resolution by canonical final URL
-  const dedupedResolved: VerifiedSource[] = [];
-  const seenFinalUrls = new Set<string>();
-  for (const s of resolvedTop) {
-    const norm = s.url.replace(/\/+$/, "").toLowerCase();
-    if (seenFinalUrls.has(norm)) continue;
-    seenFinalUrls.add(norm);
-    dedupedResolved.push(s);
-  }
-
-  // Structurally partition into verifiedSources, unverifiedLeads, and unresolvedSources with fact-slot checks
-  const partitioned = partitionAndVerifyTopicSources(topic, dedupedResolved);
+  const flowdaStatusNote =
+    flowdaOutcome.attempted && !flowdaOutcome.ok && flowdaOutcome.errorMessage
+      ? ` [Primary search note: ${flowdaOutcome.errorMessage}]`
+      : "";
 
   if (rawCandidates.length === 0 && providerErrors >= 2) {
     return {
@@ -1970,27 +2279,27 @@ async function researchSingleTopic(topicItem: {
       verifiedSources: [],
       unverifiedLeads: [],
       unresolvedSources: [],
-      factSlots: partitioned.factSlots,
-      unsupportedFactSlots: partitioned.unsupportedFactSlots,
+      factSlots: finalPartitioned.factSlots,
+      unsupportedFactSlots: finalPartitioned.unsupportedFactSlots,
       sources: [],
       providerErrors,
-      evidenceNote: "FAILED — all search providers timed out or errored.",
+      evidenceNote: `FAILED — search providers were unavailable or timed out.${flowdaStatusNote}`,
     };
   }
 
   return {
     topic,
     query,
-    status: partitioned.status,
+    status: finalPartitioned.status,
     rawCandidatesCount: rawCandidates.length,
-    verifiedSources: partitioned.verifiedSources,
-    unverifiedLeads: partitioned.unverifiedLeads,
-    unresolvedSources: partitioned.unresolvedSources,
-    factSlots: partitioned.factSlots,
-    unsupportedFactSlots: partitioned.unsupportedFactSlots,
-    sources: partitioned.verifiedSources,
+    verifiedSources: finalPartitioned.verifiedSources,
+    unverifiedLeads: finalPartitioned.unverifiedLeads,
+    unresolvedSources: finalPartitioned.unresolvedSources,
+    factSlots: finalPartitioned.factSlots,
+    unsupportedFactSlots: finalPartitioned.unsupportedFactSlots,
+    sources: finalPartitioned.verifiedSources,
     providerErrors,
-    evidenceNote: partitioned.evidenceNote,
+    evidenceNote: `${finalPartitioned.evidenceNote}${flowdaStatusNote}`,
   };
 }
 
@@ -2239,14 +2548,15 @@ export function buildVerifiedSourcesFooter(reply: string, sources: VerifiedSourc
   if (!sources || sources.length === 0) return "";
   if (REPLY_DECLINES_LIVE_ACCESS_REGEX.test(reply)) return "";
   if (/\[[^\]]+\]\(https?:\/\/[^)]+\)/.test(reply)) return "";
-  // Prefer resolved, non-homepage, readable original publisher URLs; never present unresolved aggregator links or unreadable PDFs as verified
+  // Prefer resolved, non-homepage, readable original publisher URLs; never present unresolved aggregator links, unreadable PDFs, or failed extractions as verified
   const resolved = sources.filter(
     (s) =>
       s.urlResolved !== false &&
       s.sourceTier !== "UNRESOLVED" &&
       !isAggregatorWrapperUrl(s.url) &&
       !isGenericHomepageOrPortalUrl(s.url, s.title, s.snippet).isGeneric &&
-      !(s.isPdf && s.contentReadable === false)
+      !(s.isPdf && s.contentReadable === false) &&
+      s.extractionSucceeded !== false
   );
   if (resolved.length === 0) return "";
   const top = resolved.slice(0, 4);
