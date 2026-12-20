@@ -1,0 +1,75 @@
+import { NextRequest, NextResponse } from "next/server";
+import { EdgeTTS } from "node-edge-tts";
+import { createClient } from "@/lib/supabase/server";
+import { getTtsVoiceOption } from "@/lib/voice/voices";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+function sanitizeSpeechText(raw: string): string {
+  return raw
+    .replace(/```[\s\S]*?```/g, " code snippet ")
+    .replace(/\[\[VISUAL_CONTEXT:[\s\S]*?\]\]/g, "")
+    .replace(/https?:\/\/\S+/g, " link ")
+    .replace(/[*_`~#>]/g, "")
+    .replace(/[\p{Emoji_Presentation}\p{Extended_Pictographic}]/gu, "")
+    .replace(/\s{2,}/g, " ")
+    .trim()
+    .slice(0, 700);
+}
+
+export async function POST(req: NextRequest) {
+  try {
+    const supabase = await createClient();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const body = await req.json().catch(() => ({}));
+    const rawText = typeof body?.text === "string" ? body.text : "";
+    const text = sanitizeSpeechText(rawText);
+    if (!text) {
+      return NextResponse.json({ error: "No speakable text provided" }, { status: 400 });
+    }
+
+    const voiceOption = getTtsVoiceOption(typeof body?.voice === "string" ? body.voice : undefined);
+
+    const tts = new EdgeTTS({
+      voice: voiceOption.id,
+      lang: voiceOption.lang,
+      outputFormat: "audio-24khz-48kbitrate-mono-mp3",
+      saveSubtitles: false,
+      timeout: 8000,
+    });
+
+    const chunks: Buffer[] = [];
+    for await (const chunk of tts.streamAudio(text)) {
+      if (Buffer.isBuffer(chunk)) {
+        chunks.push(chunk);
+      }
+    }
+
+    if (chunks.length === 0) {
+      return NextResponse.json({ error: "Edge TTS returned empty audio" }, { status: 502 });
+    }
+
+    const audioBuffer = Buffer.concat(chunks);
+    return new NextResponse(audioBuffer, {
+      status: 200,
+      headers: {
+        "Content-Type": "audio/mpeg",
+        "Cache-Control": "no-store",
+        "X-TTS-Voice": voiceOption.id,
+      },
+    });
+  } catch (err: any) {
+    console.warn("[/api/tts] Edge TTS failed:", err?.message || err);
+    return NextResponse.json(
+      { error: "Edge TTS unavailable", detail: String(err?.message || "unknown").slice(0, 140) },
+      { status: 502 }
+    );
+  }
+}

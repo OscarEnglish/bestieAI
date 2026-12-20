@@ -3,6 +3,7 @@
 import React, { useEffect, useRef, useState, useCallback } from "react";
 import { PhoneOff, Mic, MicOff, Volume2, VolumeX, Play } from "lucide-react";
 import { AI_AVATARS, AiAvatarId } from "./avatars";
+import { DEFAULT_TTS_VOICE, TTS_VOICES } from "@/lib/voice/voices";
 
 export interface LiveCallModalProps {
   open: boolean;
@@ -27,19 +28,23 @@ function cleanTextForSpeech(raw: string): string {
     .trim();
 }
 
-function pickBestVoice(): SpeechSynthesisVoice | null {
+function pickBestBrowserVoice(preferredLang = "en"): SpeechSynthesisVoice | null {
   if (typeof window === "undefined" || !("speechSynthesis" in window)) return null;
   const voices = window.speechSynthesis.getVoices();
   if (!voices || voices.length === 0) return null;
 
-  const preferred =
+  const langPrefix = preferredLang.toLowerCase();
+  return (
+    voices.find((v) => v.lang.toLowerCase() === langPrefix) ||
     voices.find((v) => /^en-(US|GB|NG)/i.test(v.lang) && /natural|samantha|google|aria|ava|daniel|karen|serena|enhanced/i.test(v.name)) ||
     voices.find((v) => /^en-(US|GB|NG)/i.test(v.lang)) ||
     voices.find((v) => v.lang.toLowerCase().startsWith("en")) ||
-    voices[0];
-
-  return preferred || null;
+    voices[0] ||
+    null
+  );
 }
+
+const VOICE_STORAGE_KEY = "bestie_tts_voice";
 
 export function LiveCallModal({
   open,
@@ -54,14 +59,19 @@ export function LiveCallModal({
   const [muted, setMuted] = useState(false);
   const [speakerOn, setSpeakerOn] = useState(true);
   const [audioBlocked, setAudioBlocked] = useState(false);
+  const [selectedVoice, setSelectedVoice] = useState<string>(DEFAULT_TTS_VOICE);
+  const [voiceSource, setVoiceSource] = useState<"edge" | "browser" | null>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [liveCaption, setLiveCaption] = useState<string>("Say something to start talking...");
   const [aiCaption, setAiCaption] = useState<string>("");
 
   const recognitionRef = useRef<any>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const objectUrlRef = useRef<string | null>(null);
   const openRef = useRef(open);
   const mutedRef = useRef(muted);
   const speakerOnRef = useRef(speakerOn);
+  const selectedVoiceRef = useRef(selectedVoice);
   const busyRef = useRef(false);
   const speechUnlockedRef = useRef(false);
   const speakSafetyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -69,11 +79,30 @@ export function LiveCallModal({
   openRef.current = open;
   mutedRef.current = muted;
   speakerOnRef.current = speakerOn;
+  selectedVoiceRef.current = selectedVoice;
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(VOICE_STORAGE_KEY);
+      if (saved && TTS_VOICES.some((v) => v.id === saved)) {
+        setSelectedVoice(saved);
+      }
+    } catch {}
+  }, []);
 
   const clearSpeakTimer = useCallback(() => {
     if (speakSafetyTimerRef.current) {
       clearTimeout(speakSafetyTimerRef.current);
       speakSafetyTimerRef.current = null;
+    }
+  }, []);
+
+  const revokeAudioUrl = useCallback(() => {
+    if (objectUrlRef.current) {
+      try {
+        URL.revokeObjectURL(objectUrlRef.current);
+      } catch {}
+      objectUrlRef.current = null;
     }
   }, []);
 
@@ -84,66 +113,58 @@ export function LiveCallModal({
     } catch {}
     recognitionRef.current = null;
     try {
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current.src = "";
+      }
+    } catch {}
+    revokeAudioUrl();
+    try {
       if (typeof window !== "undefined" && "speechSynthesis" in window) {
         window.speechSynthesis.cancel();
       }
     } catch {}
-  }, [clearSpeakTimer]);
+  }, [clearSpeakTimer, revokeAudioUrl]);
 
-  const unlockSpeech = useCallback(() => {
-    if (speechUnlockedRef.current) return;
-    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+  const unlockAudio = useCallback(() => {
+    if (speechUnlockedRef.current || typeof window === "undefined") return;
+    speechUnlockedRef.current = true;
     try {
-      window.speechSynthesis.getVoices();
-      const primer = new SpeechSynthesisUtterance(" ");
-      primer.volume = 0;
-      primer.rate = 10;
-      window.speechSynthesis.speak(primer);
-      speechUnlockedRef.current = true;
+      if (!audioRef.current) {
+        audioRef.current = new Audio();
+        audioRef.current.setAttribute("playsinline", "true");
+      }
+      if ("speechSynthesis" in window) {
+        window.speechSynthesis.getVoices();
+        const primer = new SpeechSynthesisUtterance(" ");
+        primer.volume = 0;
+        primer.rate = 10;
+        window.speechSynthesis.speak(primer);
+      }
       setAudioBlocked(false);
     } catch {}
   }, []);
 
   const startListeningRef = useRef<() => void>(() => {});
 
-  const speakText = useCallback(
-    (text: string, resumeMicAfter = true) => {
-      const cleaned = cleanTextForSpeech(text);
-      if (!cleaned || !speakerOnRef.current || typeof window === "undefined" || !("speechSynthesis" in window)) {
-        if (resumeMicAfter) {
-          busyRef.current = false;
-          if (openRef.current && !mutedRef.current) startListeningRef.current();
-        }
+  const speakWithBrowserFallback = useCallback(
+    (cleaned: string, finish: () => void) => {
+      if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+        finish();
         return;
       }
 
-      clearSpeakTimer();
-      setCallState("speaking");
-
+      setVoiceSource("browser");
       try {
         window.speechSynthesis.cancel();
         window.speechSynthesis.resume();
       } catch {}
 
-      let finished = false;
-      const finish = () => {
-        if (finished) return;
-        finished = true;
-        clearSpeakTimer();
-        if (resumeMicAfter) {
-          busyRef.current = false;
-          if (openRef.current && !mutedRef.current) {
-            startListeningRef.current();
-          } else if (openRef.current) {
-            setCallState("muted");
-          }
-        }
-      };
-
+      const voiceMeta = TTS_VOICES.find((v) => v.id === selectedVoiceRef.current);
       const utterance = new SpeechSynthesisUtterance(cleaned);
-      const voice = pickBestVoice();
+      const voice = pickBestBrowserVoice(voiceMeta?.lang || "en");
       if (voice) utterance.voice = voice;
-      utterance.lang = voice?.lang || "en-US";
+      utterance.lang = voice?.lang || voiceMeta?.lang || "en-US";
       utterance.rate = 1.0;
       utterance.pitch = 1.0;
       utterance.volume = 1.0;
@@ -161,23 +182,108 @@ export function LiveCallModal({
 
       try {
         window.speechSynthesis.speak(utterance);
-        // Detect mobile autoplay block quickly so we can surface a one-tap replay button
         setTimeout(() => {
-          if (!startedSpeaking && !finished && !window.speechSynthesis.speaking) {
+          if (!startedSpeaking && !window.speechSynthesis.speaking) {
             setAudioBlocked(true);
           }
         }, 900);
       } catch {
         setAudioBlocked(true);
         finish();
+      }
+    },
+    []
+  );
+
+  const speakText = useCallback(
+    async (text: string, resumeMicAfter = true) => {
+      const cleaned = cleanTextForSpeech(text);
+      if (!cleaned || !speakerOnRef.current) {
+        if (resumeMicAfter) {
+          busyRef.current = false;
+          if (openRef.current && !mutedRef.current) startListeningRef.current();
+        }
         return;
       }
 
-      // Safety fallback in case mobile browser drops utterance.onend
-      const estMs = Math.min(25000, Math.max(4500, cleaned.length * 85));
+      clearSpeakTimer();
+      revokeAudioUrl();
+      setCallState("speaking");
+
+      let finished = false;
+      const finish = () => {
+        if (finished) return;
+        finished = true;
+        clearSpeakTimer();
+        if (resumeMicAfter) {
+          busyRef.current = false;
+          if (openRef.current && !mutedRef.current) {
+            startListeningRef.current();
+          } else if (openRef.current) {
+            setCallState("muted");
+          }
+        }
+      };
+
+      const estMs = Math.min(30000, Math.max(6000, cleaned.length * 95));
       speakSafetyTimerRef.current = setTimeout(finish, estMs);
+
+      // 1) Try Edge TTS neural audio first
+      try {
+        const res = await fetch("/api/tts", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            text: cleaned,
+            voice: selectedVoiceRef.current,
+          }),
+        });
+
+        if (!res.ok) throw new Error(`Edge TTS ${res.status}`);
+        const blob = await res.blob();
+        if (!blob || blob.size < 100) throw new Error("Empty MP3");
+        if (!openRef.current || !speakerOnRef.current) {
+          finish();
+          return;
+        }
+
+        const url = URL.createObjectURL(blob);
+        objectUrlRef.current = url;
+        if (!audioRef.current) {
+          audioRef.current = new Audio();
+          audioRef.current.setAttribute("playsinline", "true");
+        }
+
+        const player = audioRef.current;
+        player.pause();
+        player.src = url;
+        player.onended = finish;
+        player.onerror = () => {
+          revokeAudioUrl();
+          speakWithBrowserFallback(cleaned, finish);
+        };
+
+        setVoiceSource("edge");
+        setAudioBlocked(false);
+        await player.play();
+        return;
+      } catch (err: any) {
+        const msg = String(err?.message || "");
+        // If autoplay was blocked on mobile while Edge TTS succeeded, show tap-to-play pill
+        if (objectUrlRef.current && /NotAllowedError|play\(\)|interact/i.test(msg)) {
+          setAudioBlocked(true);
+          finish();
+          return;
+        }
+        // Otherwise Edge TTS was unavailable/blocked on server -> seamless browser voice fallback
+        if (openRef.current && speakerOnRef.current) {
+          speakWithBrowserFallback(cleaned, finish);
+        } else {
+          finish();
+        }
+      }
     },
-    [clearSpeakTimer]
+    [clearSpeakTimer, revokeAudioUrl, speakWithBrowserFallback]
   );
 
   const startListening = useCallback(() => {
@@ -268,7 +374,7 @@ export function LiveCallModal({
         onTurnCompleted?.(spoken, replyText);
 
         if (openRef.current) {
-          speakText(replyText, true);
+          await speakText(replyText, true);
         } else {
           busyRef.current = false;
         }
@@ -294,6 +400,7 @@ export function LiveCallModal({
       busyRef.current = false;
       speechUnlockedRef.current = false;
       setAudioBlocked(false);
+      setVoiceSource(null);
       setElapsedSec(0);
       setMuted(false);
       setSpeakerOn(true);
@@ -302,12 +409,11 @@ export function LiveCallModal({
       return;
     }
 
-    // Preload browser TTS voices (Chrome/Safari load them asynchronously)
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       window.speechSynthesis.getVoices();
       const onVoices = () => window.speechSynthesis.getVoices();
       window.speechSynthesis.addEventListener?.("voiceschanged", onVoices);
-      unlockSpeech();
+      unlockAudio();
 
       const timer = setInterval(() => setElapsedSec((s) => s + 1), 1000);
       startListening();
@@ -319,6 +425,7 @@ export function LiveCallModal({
       };
     }
 
+    unlockAudio();
     const timer = setInterval(() => setElapsedSec((s) => s + 1), 1000);
     startListening();
 
@@ -326,10 +433,10 @@ export function LiveCallModal({
       clearInterval(timer);
       stopAllAudioAndMic();
     };
-  }, [open, startListening, stopAllAudioAndMic, unlockSpeech]);
+  }, [open, startListening, stopAllAudioAndMic, unlockAudio]);
 
   const toggleMute = () => {
-    unlockSpeech();
+    unlockAudio();
     const next = !muted;
     setMuted(next);
     mutedRef.current = next;
@@ -344,18 +451,34 @@ export function LiveCallModal({
   };
 
   const toggleSpeaker = () => {
-    unlockSpeech();
+    unlockAudio();
     const next = !speakerOn;
     setSpeakerOn(next);
     speakerOnRef.current = next;
-    if (!next && typeof window !== "undefined" && "speechSynthesis" in window) {
+    if (!next) {
       clearSpeakTimer();
-      window.speechSynthesis.cancel();
+      try {
+        audioRef.current?.pause();
+      } catch {}
+      try {
+        if (typeof window !== "undefined" && "speechSynthesis" in window) {
+          window.speechSynthesis.cancel();
+        }
+      } catch {}
       if (busyRef.current) {
         busyRef.current = false;
         if (openRef.current && !mutedRef.current) startListening();
       }
     }
+  };
+
+  const handleVoiceChange = (nextVoice: string) => {
+    unlockAudio();
+    setSelectedVoice(nextVoice);
+    selectedVoiceRef.current = nextVoice;
+    try {
+      localStorage.setItem(VOICE_STORAGE_KEY, nextVoice);
+    } catch {}
   };
 
   if (!open) return null;
@@ -366,11 +489,11 @@ export function LiveCallModal({
 
   return (
     <div
-      onClick={unlockSpeech}
-      className="fixed inset-0 z-50 flex flex-col items-center justify-between bg-gradient-to-b from-[#0b141a] via-[#0f1f24] to-[#081015] text-white p-8"
+      onClick={unlockAudio}
+      className="fixed inset-0 z-50 flex flex-col items-center justify-between bg-gradient-to-b from-[#0b141a] via-[#0f1f24] to-[#081015] text-white p-6 sm:p-8"
     >
-      {/* Top Status */}
-      <div className="text-center space-y-1 pt-6">
+      {/* Top Status + Voice Picker */}
+      <div className="text-center space-y-2 pt-4 w-full max-w-xs">
         <p className="text-[11px] uppercase tracking-widest text-emerald-400 font-semibold">
           Bestie AI Live Call
         </p>
@@ -383,6 +506,27 @@ export function LiveCallModal({
           {callState === "muted" && "Mic muted"}
           {callState === "unsupported" && "Voice unavailable"}
         </p>
+
+        <div className="pt-1 flex items-center justify-center gap-2">
+          <select
+            value={selectedVoice}
+            onClick={(e) => e.stopPropagation()}
+            onChange={(e) => handleVoiceChange(e.target.value)}
+            aria-label="Choose AI voice"
+            className="bg-white/10 hover:bg-white/15 border border-white/15 rounded-full px-3 py-1 text-[11px] font-medium text-emerald-200 outline-none cursor-pointer"
+          >
+            {TTS_VOICES.map((v) => (
+              <option key={v.id} value={v.id} className="bg-[#111b21] text-white">
+                {v.label}
+              </option>
+            ))}
+          </select>
+          {voiceSource && (
+            <span className="text-[10px] px-2 py-0.5 rounded-full bg-white/5 border border-white/10 text-zinc-400">
+              {voiceSource === "edge" ? "Edge HD" : "Device"}
+            </span>
+          )}
+        </div>
       </div>
 
       {/* Center Pulsing Avatar */}
@@ -416,11 +560,11 @@ export function LiveCallModal({
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
-                  unlockSpeech();
+                  unlockAudio();
                   setSpeakerOn(true);
                   speakerOnRef.current = true;
                   busyRef.current = true;
-                  speakText(aiCaption, true);
+                  void speakText(aiCaption, true);
                 }}
                 className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-medium border transition-colors ${
                   audioBlocked
@@ -437,7 +581,7 @@ export function LiveCallModal({
       </div>
 
       {/* Bottom Call Controls */}
-      <div className="flex items-center gap-5 pb-8">
+      <div className="flex items-center gap-5 pb-6">
         <button
           type="button"
           onClick={(e) => {
