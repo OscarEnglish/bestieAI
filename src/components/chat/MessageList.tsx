@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState, useRef, useLayoutEffect } from "react";
-import { Bot, Reply, Sparkles, History, ThumbsUp, ThumbsDown, SmilePlus, Pencil, Check, X, Loader2, FileText, Film, Trash2, ChevronDown } from "lucide-react";
+import { Bot, Reply, Sparkles, History, ThumbsUp, ThumbsDown, SmilePlus, Pencil, Check, X, Loader2, FileText, Film, Trash2, ChevronDown, Copy } from "lucide-react";
 import { CHAT_THEMES, ChatThemeId } from "./themes";
 import { AI_AVATARS, AiAvatarId } from "./avatars";
 
@@ -267,6 +267,35 @@ export function MessageList({
   const [swipeOffset, setSwipeOffset] = React.useState<number>(0);
   const [openReactId, setOpenReactId] = useState<string | null>(null);
   const [showScrollDown, setShowScrollDown] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const handleCopyMessage = async (key: string, rawText: string) => {
+    const clean = stripInternalMarkers(rawText || "").trim();
+    if (!clean) return;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(clean);
+      } else {
+        throw new Error("Clipboard API unavailable");
+      }
+    } catch {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = clean;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+      } catch {}
+    }
+    setCopiedId(key);
+    window.setTimeout(() => {
+      setCopiedId((prev) => (prev === key ? null : prev));
+    }, 1600);
+  };
 
   const mainRef = useRef<HTMLElement | null>(null);
   const prevScrollHeightRef = useRef<number | null>(null);
@@ -520,6 +549,23 @@ export function MessageList({
                         </button>
                       )}
                     <button
+                      type="button"
+                      onClick={() => handleCopyMessage(msg.id || `user-${index}`, msg.content)}
+                      className={`p-1 transition-colors ${
+                        copiedId === (msg.id || `user-${index}`)
+                          ? "text-emerald-400"
+                          : "text-zinc-400 hover:text-zinc-200"
+                      }`}
+                      title={copiedId === (msg.id || `user-${index}`) ? "Copied!" : "Copy message"}
+                      aria-label="Copy message"
+                    >
+                      {copiedId === (msg.id || `user-${index}`) ? (
+                        <Check className="w-3.5 h-3.5" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                    <button
                       onClick={() => onStartReply(msg)}
                       className="p-1 text-zinc-400 hover:text-zinc-200 transition-colors"
                       title="Reply"
@@ -528,7 +574,7 @@ export function MessageList({
                     </button>
                   </div>
 
-                  <div className={`max-w-[82%] md:max-w-[70%] rounded-3xl rounded-br-md px-4 py-2.5 ${theme.userBubble}`}>
+                  <div className={`max-w-[82%] md:max-w-[70%] rounded-3xl rounded-br-md px-4 py-2.5 select-text ${theme.userBubble}`}>
                     {msg.replyTo && (
                       <div
                         onClick={() => onScrollToQuotedMessage(msg.replyToId || "")}
@@ -649,7 +695,7 @@ export function MessageList({
                   {AI_AVATARS[aiAvatar]?.emoji || <Bot className="w-4 h-4" />}
                 </div>
 
-                <div className={`flex-1 min-w-0 ${isAngry ? "bg-red-950/50 border border-red-700/40 rounded-2xl px-4 py-3" : theme.aiBubble}`}>
+                <div className={`flex-1 min-w-0 select-text ${isAngry ? "bg-red-950/50 border border-red-700/40 rounded-2xl px-4 py-3" : theme.aiBubble}`}>
                   {msg.replyTo && (
                     <div
                       onClick={() => onScrollToQuotedMessage(msg.replyToId || "")}
@@ -672,6 +718,30 @@ export function MessageList({
                         {msg.userReaction}
                       </span>
                     )}
+
+                    <button
+                      type="button"
+                      onClick={() => handleCopyMessage(msg.id || `ai-${index}`, msg.content)}
+                      className={`text-[11px] flex items-center gap-1 opacity-75 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity ${
+                        copiedId === (msg.id || `ai-${index}`)
+                          ? "text-emerald-400"
+                          : "text-zinc-400 hover:text-zinc-200"
+                      }`}
+                      title="Copy message"
+                      aria-label="Copy message"
+                    >
+                      {copiedId === (msg.id || `ai-${index}`) ? (
+                        <>
+                          <Check className="w-3 h-3" />
+                          <span>Copied</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3 h-3" />
+                          <span>Copy</span>
+                        </>
+                      )}
+                    </button>
 
                     <button
                       onClick={() => onStartReply(msg)}

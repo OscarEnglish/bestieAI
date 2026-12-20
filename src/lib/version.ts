@@ -1,5 +1,5 @@
-export const APP_VERSION = "1.4.0";
+export const APP_VERSION = "1.4.1";
 export const APP_NAME = "Bestie AI";
 export const APP_BRAND = "Osen Labs";
 export const RELEASE_NOTES =
-  "One-tap Add to Home Screen install fix (Chrome/Edge/Android/Desktop), WhatsApp-style scroll-to-bottom arrow, and Live Voice Call button & overlay.";
+  "Added WhatsApp-style Copy button on all messages (plus clean text selection) and fixed Live Call voice audio playback with speaker toggle & mobile tap-to-hear fallback.";
