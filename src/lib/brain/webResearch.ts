@@ -31,6 +31,7 @@ export interface VerifiedSource {
     | "bing_web_rss"
     | "google_news_rss"
     | "duckduckgo_web"
+    | "duckduckgo_lite"
     | "wikipedia_web";
   relevanceScore?: number;
   coverageNote?: string | null;
@@ -38,6 +39,32 @@ export interface VerifiedSource {
   sourceTier?: SourceAuthorityTier;
   urlResolved?: boolean;
   publisherName?: string | null;
+  isPdf?: boolean;
+  contentReadable?: boolean;
+  leadReason?: string | null;
+}
+
+export interface RequestedFactSlot {
+  id: string;
+  label: string;
+  kind:
+    | "core_subject"
+    | "version"
+    | "release_status"
+    | "compatibility_scope"
+    | "legislation_or_policy"
+    | "threshold_or_bands"
+    | "percentage"
+    | "numeric_figure"
+    | "named_entity_actor"
+    | "origin_destination"
+    | "announcement_date"
+    | "effective_date"
+    | "calendar_date";
+  supported: boolean;
+  supportingSourceUrl: string | null;
+  supportingSourceTitle: string | null;
+  evidenceSnippet: string | null;
 }
 
 export interface UnresolvedSourceRecord {
@@ -58,6 +85,8 @@ export interface TopicResearchOutcome {
   verifiedSources: VerifiedSource[];
   unverifiedLeads: VerifiedSource[];
   unresolvedSources: UnresolvedSourceRecord[];
+  factSlots?: RequestedFactSlot[];
+  unsupportedFactSlots?: string[];
   /** @deprecated Alias for verifiedSources only (never includes unresolvedSources) */
   sources: VerifiedSource[];
   providerErrors: number;
@@ -150,6 +179,82 @@ function isAggregatorWrapperUrl(url: string): boolean {
   if (host === "duckduckgo.com" && /\/l\//i.test(url)) return true;
   if (host === "bing.com" && /\/ck\/a/i.test(url)) return true;
   return false;
+}
+
+/**
+ * Identifies generic root homepages, login/account portals, online stores, and translation/mail
+ * portals that cannot serve as specific factual evidence. Does NOT blindly reject `/about` or
+ * `/index` paths when they are deep/substantive document pages.
+ */
+function isGenericHomepageOrPortalUrl(
+  url: string,
+  title = "",
+  snippet = ""
+): { isGeneric: boolean; reason: string | null } {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return { isGeneric: true, reason: "Invalid URL" };
+  }
+
+  const host = parsed.hostname.replace(/^www\./, "").toLowerCase();
+  const pathname = parsed.pathname.replace(/\/+$/, "").toLowerCase(); // "" for "/"
+  const segments = pathname.split("/").filter(Boolean);
+
+  // 1. Non-evidence utility/auth/mail/translation portals
+  if (
+    /^(translate|mail|account|accounts|login|signin|sign-in|auth|id|sso|servicesuite|asw|portal|myaccount)\./i.test(
+      host
+    ) ||
+    host === "translate.google.com" ||
+    host === "mail.yahoo.com"
+  ) {
+    return { isGeneric: true, reason: "Utility, login, account, mail, or translation portal" };
+  }
+
+  // 2. Explicit auth, storefront, or generic landing paths
+  if (
+    segments.length <= 2 &&
+    segments.some((seg) =>
+      /^(login|signin|sign-in|signup|register|account|accounts|store|shop|cart|checkout|home|welcome|start)$/.test(
+        seg
+      )
+    )
+  ) {
+    return { isGeneric: true, reason: "Generic portal, login, account, or storefront page" };
+  }
+
+  // 3. Bare root homepage (e.g. "/", "/en", "/en-us", "/en-gb", "/ng", "/us")
+  const isBareRoot =
+    segments.length === 0 ||
+    (segments.length === 1 && /^[a-z]{2}(?:-[a-z]{2})?$/i.test(segments[0]));
+  if (isBareRoot) {
+    return { isGeneric: true, reason: "Generic root homepage — not a specific supporting document" };
+  }
+
+  // 4. Bare "/latest" on a general news homepage without a specific article slug
+  if (segments.length === 1 && segments[0] === "latest") {
+    return { isGeneric: true, reason: "Generic news feed landing page — not a specific article" };
+  }
+
+  // 5. Evaluate "/about" or "/index.*" contextually rather than rejecting blindly
+  const isShallowAboutOrIndex =
+    segments.length === 1 && /^(about|index(?:\.[a-z0-9]+)?)$/.test(segments[0]);
+  if (isShallowAboutOrIndex) {
+    const combined = `${title} ${snippet}`.trim();
+    const hasSpecificFacts =
+      combined.length >= 220 &&
+      (/\b\d+\.\d+(?:\.\d+)?\b/.test(combined) ||
+        /\b\d+(?:\.\d+)?\s*%/.test(combined) ||
+        /\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{1,2},?\s+20\d{2}\b/i.test(combined) ||
+        /\b20\d{2}-\d{2}-\d{2}\b/.test(combined));
+    if (!hasSpecificFacts) {
+      return { isGeneric: true, reason: "Generic site overview/index page lacking specific document facts" };
+    }
+  }
+
+  return { isGeneric: false, reason: null };
 }
 
 function classifySourceTier(
@@ -852,6 +957,15 @@ async function fetchBingSearchRss(query: string, timeoutMs = 4500): Promise<Veri
       const snippet = sanitizeUntrustedWebText(rawDesc || rawTitle, 280);
       if (!title) continue;
 
+      // Reject obvious utility/portal garbage (e.g. translate.google.com, mail.yahoo.com)
+      const portalCheck = isGenericHomepageOrPortalUrl(rawLink, title, snippet);
+      const queryTerms = extractSalientTerms(query);
+      const itemHaystack = `${title} ${snippet} ${rawLink}`.toLowerCase();
+      const termHits = queryTerms.filter((t) => itemHaystack.includes(t)).length;
+      const minBingHits = queryTerms.length <= 2 ? 1 : 2;
+      if (portalCheck.isGeneric && termHits < minBingHits) continue;
+      if (termHits === 0) continue;
+
       const domain = extractDomain(rawLink);
       sources.push({
         title,
@@ -863,6 +977,11 @@ async function fetchBingSearchRss(query: string, timeoutMs = 4500): Promise<Veri
         urlResolved: true,
         sourceTier: classifySourceTier(rawLink, "bing_web_rss", true),
       });
+    }
+
+    // Batch-level validation: if Bing RSS collapsed a multi-word query into unrelated homepages/portals, drop the poisoned batch
+    if (sources.length > 0 && sources.every((s) => isGenericHomepageOrPortalUrl(s.url, s.title, s.snippet).isGeneric)) {
+      return [];
     }
     return sources;
   } catch {
@@ -982,6 +1101,75 @@ async function fetchDuckDuckGoWeb(query: string, timeoutMs = 4500): Promise<Veri
 }
 
 /**
+ * Fetches live web search results from DuckDuckGo Lite (`lite.duckduckgo.com/lite/`, free & keyless).
+ * Explicitly checks for HTTP 200 (treating 202 bot-challenge pages or non-200 responses as empty)
+ * so failures are handled gracefully without throwing or hanging.
+ */
+async function fetchDuckDuckGoLite(query: string, timeoutMs = 4500): Promise<VerifiedSource[]> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch("https://lite.duckduckgo.com/lite/", {
+      method: "POST",
+      signal: controller.signal,
+      headers: {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+        "Content-Type": "application/x-www-form-urlencoded",
+        Accept: "text/html",
+      },
+      body: `q=${encodeURIComponent(query)}`,
+    });
+    // HTTP 202 on DDG Lite is an anti-bot challenge page; return [] gracefully
+    if (res.status !== 200) return [];
+    const html = await res.text();
+    if (!html || !html.includes("result-link")) return [];
+
+    const links: Array<{ href: string; title: string }> = [];
+    const linkRegex =
+      /<a[^>]*class=["']result-link["'][^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>|<a[^>]*href=["']([^"']+)["'][^>]*class=["']result-link["'][^>]*>([\s\S]*?)<\/a>/gi;
+    let m: RegExpExecArray | null;
+    while ((m = linkRegex.exec(html)) !== null && links.length < 8) {
+      let href = m[1] || m[3] || "";
+      const rawTitle = m[2] || m[4] || "";
+      const uddgMatch = href.match(/[?&]uddg=([^&]+)/);
+      if (uddgMatch && uddgMatch[1]) {
+        try {
+          href = decodeURIComponent(uddgMatch[1]);
+        } catch {}
+      } else if (href.startsWith("//")) {
+        href = `https:${href}`;
+      }
+      if (!isSafeHttpUrl(href) || isAggregatorWrapperUrl(href)) continue;
+      const title = sanitizeUntrustedWebText(rawTitle, 140);
+      if (!title) continue;
+      links.push({ href, title });
+    }
+
+    const snippets: string[] = [];
+    const snipRegex = /<td[^>]*class=["']result-snippet["'][^>]*>([\s\S]*?)<\/td>/gi;
+    let sm: RegExpExecArray | null;
+    while ((sm = snipRegex.exec(html)) !== null && snippets.length < links.length) {
+      snippets.push(sanitizeUntrustedWebText(sm[1] || "", 260));
+    }
+
+    return links.map((item, idx) => ({
+      title: item.title,
+      url: item.href,
+      domain: extractDomain(item.href),
+      snippet: snippets[idx] || item.title,
+      publishedAt: null,
+      provider: "duckduckgo_lite",
+      urlResolved: true,
+      sourceTier: classifySourceTier(item.href, "duckduckgo_lite", true),
+    }));
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
  * Scores every candidate source for topical relevance, domain authority, and off-topic noise,
  * rejecting irrelevant results so unrelated articles are never shown or cited.
  */
@@ -1044,7 +1232,11 @@ function scoreAndFilterSources(
     const host = extractDomain(src.url);
     const resolved = src.urlResolved ?? !isAggregatorWrapperUrl(src.url);
     const tier = classifySourceTier(src.url, src.provider, resolved);
-    if (tier === "PRIMARY") {
+    const homepageCheck = isGenericHomepageOrPortalUrl(src.url, src.title, src.snippet);
+    if (homepageCheck.isGeneric) {
+      // Generic root homepages/portals must NEVER outrank specific content documents via domain authority
+      score -= 40;
+    } else if (tier === "PRIMARY") {
       score += 32;
     } else if (SECONDARY_REPUTABLE_DOMAINS.has(host)) {
       score += 14;
@@ -1132,6 +1324,17 @@ async function resolveAndEnrichSource(
   }
 
   const isWrapper = isAggregatorWrapperUrl(src.url);
+  if (!isWrapper && /\.pdf(?:$|[?#])/i.test(src.url)) {
+    return {
+      ...src,
+      urlResolved: true,
+      sourceTier: classifySourceTier(src.url, src.provider, true),
+      isPdf: true,
+      contentReadable: false,
+      coverageNote:
+        "PDF document discovered — binary PDF text could not be extracted/inspected server-side; search snippet only (not verified for PDF body contents).",
+    };
+  }
   const needsEnrichment = isWrapper || src.snippet.length < 260;
   if (!needsEnrichment) {
     const resolved = !isWrapper;
@@ -1155,7 +1358,33 @@ async function resolveAndEnrichSource(
     });
 
     let finalUrl = res.url && isSafeHttpUrl(res.url) ? res.url : src.url;
-    const html = res.ok ? await res.text() : "";
+    const contentType = (res.headers.get("content-type") || "").toLowerCase();
+    const isPdfResponse =
+      contentType.includes("application/pdf") || /\.pdf(?:$|[?#])/i.test(finalUrl);
+
+    // Handle PDFs safely: NEVER parse binary PDF bytes as HTML; preserve metadata & search snippet only
+    if (isPdfResponse) {
+      try {
+        await res.body?.cancel();
+      } catch {}
+      const urlResolved = !isAggregatorWrapperUrl(finalUrl);
+      const sourceTier = classifySourceTier(finalUrl, src.provider, urlResolved);
+      return {
+        ...src,
+        url: finalUrl,
+        domain: urlResolved ? extractDomain(finalUrl) : src.publisherName || extractDomain(finalUrl),
+        urlResolved,
+        sourceTier,
+        isPdf: true,
+        contentReadable: false,
+        coverageNote:
+          "PDF document discovered — binary PDF text could not be extracted/inspected server-side; search snippet only (not verified for PDF body contents).",
+      };
+    }
+
+    const html = res.ok && (contentType.includes("text/html") || contentType.includes("application/xhtml") || !contentType)
+      ? await res.text()
+      : "";
 
     // If still on a Google News / aggregator wrapper, check canonical or meta-refresh target
     if (isAggregatorWrapperUrl(finalUrl) && html) {
@@ -1240,16 +1469,233 @@ async function resolveAndEnrichSource(
   }
 }
 
+const EXPLICIT_CALENDAR_DATE_REGEX =
+  /\b(?:(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{1,2}(?:st|nd|rd|th)?,?\s+20\d{2}|\d{1,2}(?:st|nd|rd|th)?\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?),?\s+20\d{2}|20\d{2}-\d{2}-\d{2})\b/i;
+
 /**
- * Strict per-source evidence partitioner (domain-neutral):
+ * Strips generic copyright/footer year strings (e.g. "© 2026", "2026/27") so metadata or
+ * boilerplate footers never count as factual event/announcement/effective dates.
+ */
+function stripFooterNoise(text: string): string {
+  return text
+    .replace(/(?:©|copyright)\s*(?:20\d{2}(?:\s*[-–]\s*20\d{2})?)/gi, " ")
+    .replace(/\b20\d{2}\s*\/\s*\d{2,4}\b/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Extracts explicit, domain-neutral requested fact slots from a user's topic string.
+ * Every requested factual detail becomes an individually tracked slot that must be
+ * explicitly supported in retrieved evidence before the topic can receive VERIFIED status.
+ */
+function extractRequestedFactSlots(topic: string): RequestedFactSlot[] {
+  const lower = topic.toLowerCase();
+  const slots: RequestedFactSlot[] = [];
+
+  const addSlot = (id: string, label: string, kind: RequestedFactSlot["kind"]) => {
+    if (!slots.some((s) => s.id === id)) {
+      slots.push({
+        id,
+        label,
+        kind,
+        supported: false,
+        supportingSourceUrl: null,
+        supportingSourceTitle: null,
+        evidenceSnippet: null,
+      });
+    }
+  };
+
+  // Every topic requires substantive support for its core requested subject (not just entity name overlap)
+  addSlot("core_subject", "Core requested subject/topic coverage", "core_subject");
+
+  if (/\b(version|release|ios|android|firmware|build|sdk)\b/i.test(lower)) {
+    addSlot("version", "Exact version or release identifier", "version");
+  }
+  if (/\b(stable|public release|generally available|ga|beta|deprecated|deprecation|shutdown|status)\b/i.test(lower)) {
+    addSlot("release_status", "Explicit release/availability status", "release_status");
+  }
+  if (/\b(supported devices?|compatib\w*|eligible devices?|devices? supported|requirements?)\b/i.test(lower)) {
+    addSlot("compatibility_scope", "Supported devices or compatibility scope", "compatibility_scope");
+  }
+  if (/\b(law|act|statute|legislation|framework|regulation|policy|bill)\b/i.test(lower)) {
+    addSlot("legislation_or_policy", "Applicable law, act, or official policy", "legislation_or_policy");
+  }
+  if (/\b(threshold|thresholds|band|bands|bracket|brackets|exempt\w*|slab|slabs|tiers?)\b/i.test(lower)) {
+    addSlot("threshold_or_bands", "Explicit thresholds, exemptions, or rate bands", "threshold_or_bands");
+  }
+  if (/\b(percent\w*|mpr|monetary policy rate|interest rate|inflation rate|tax rate)\b/i.test(lower)) {
+    addSlot("percentage", "Exact percentage or rate figure", "percentage");
+  } else if (/\b(price|pricing|cost|fee|rate limit|usage limit|quota|rpm|tpm|rpd|exchange rate|gdp|score)\b/i.test(lower)) {
+    addSlot("numeric_figure", "Exact requested numerical figure or limit", "numeric_figure");
+  }
+  if (/\b(player|transfer|signing|winner|champion|ceo|governor|president|minister|manager|coach|appoint\w*)\b/i.test(lower)) {
+    addSlot("named_entity_actor", "Specific named individual/entity involved", "named_entity_actor");
+  }
+  if (/\b(previous club|former club|new club|destination club|transfer|moves? from|joined|signing)\b/i.test(lower)) {
+    addSlot("origin_destination", "Origin and destination entity/club details", "origin_destination");
+  }
+  if (/\b(announcement date|announced|confirmation date|officially confirmed|release date|mpc)\b/i.test(lower)) {
+    addSlot("announcement_date", "Explicit release, confirmation, or announcement calendar date", "announcement_date");
+  }
+  if (/\b(effective date|takes? effect|commence\w*|in force|effective from)\b/i.test(lower)) {
+    addSlot("effective_date", "Explicit effective/commencement calendar date", "effective_date");
+  }
+  if (
+    /\b(date|when)\b/i.test(lower) &&
+    !slots.some((s) => s.kind === "announcement_date" || s.kind === "effective_date")
+  ) {
+    addSlot("calendar_date", "Explicit calendar date of event", "calendar_date");
+  }
+
+  return slots;
+}
+
+/**
+ * Evaluates whether a SINGLE qualifying source excerpt explicitly supports a given fact slot.
+ * Never treats bare years (e.g. "2026") or source `publishedAt` metadata as event/effective dates.
+ */
+function verifyFactSlotAgainstSource(
+  slot: RequestedFactSlot,
+  topic: string,
+  src: VerifiedSource
+): { supported: boolean; evidenceSnippet: string | null } {
+  const cleanText = stripFooterNoise(`${src.title} ${src.snippet}`);
+  const lowerText = cleanText.toLowerCase();
+
+  const extractMatchWindow = (match: RegExpMatchArray | null): string | null => {
+    if (!match || match.index === undefined) return null;
+    const start = Math.max(0, match.index - 40);
+    const end = Math.min(cleanText.length, match.index + match[0].length + 80);
+    return cleanText.slice(start, end).trim();
+  };
+
+  switch (slot.kind) {
+    case "core_subject": {
+      const topicTerms = extractSalientTerms(topic);
+      // Identify distinctive action/domain terms so matching only an org/country name never suffices
+      const actionSubjectTerms = topicTerms.filter(
+        (t) =>
+          /^(transfer|transfers|tax|income|band|bands|threshold|act|law|release|releases|version|security|update|updates|mpr|monetary|policy|rate|pricing|price|limit|limits|deprecat\w*|inflation|election|ruling|judgment|fixture|fixtures|score|announcement|communiqu\w*)$/i.test(
+            t
+          )
+      );
+      const matchedAll = topicTerms.filter((t) => lowerText.includes(t));
+      const matchedAction = actionSubjectTerms.filter((t) => lowerText.includes(t));
+      const minRequired = topicTerms.length <= 2 ? 1 : Math.max(2, Math.ceil(Math.min(topicTerms.length, 6) * 0.5));
+      const hasActionSupport = actionSubjectTerms.length === 0 || matchedAction.length >= 1;
+      const supported = matchedAll.length >= minRequired && hasActionSupport && src.snippet.trim().length >= 90;
+      return { supported, evidenceSnippet: supported ? cleanText.slice(0, 140) : null };
+    }
+
+    case "version": {
+      const m = cleanText.match(/\b(?:ios|ipados|android|macos|version|v|release|update|sdk|build)?\s*\d+\.\d+(?:\.\d+)?\b/i);
+      const hasDigitVersion = Boolean(m && /\d+\.\d+/.test(m[0]));
+      return { supported: hasDigitVersion, evidenceSnippet: extractMatchWindow(m) };
+    }
+
+    case "release_status": {
+      const m = cleanText.match(
+        /\b(stable|public release|generally available|released to the public|available now|security updates?|official release|beta|developer beta|preview|deprecated|discontinued|shut down)\b/i
+      );
+      return { supported: Boolean(m), evidenceSnippet: extractMatchWindow(m) };
+    }
+
+    case "compatibility_scope": {
+      const m = cleanText.match(
+        /\b(available for|compatible with|supported devices?|iphone\s+\w+|ipad\s+\w+|devices? supported|requires\s+\w+|eligible devices?)\b/i
+      );
+      return { supported: Boolean(m), evidenceSnippet: extractMatchWindow(m) };
+    }
+
+    case "legislation_or_policy": {
+      const m = cleanText.match(
+        /\b([A-Z][A-Za-z0-9\s]{2,45}\b(?:Act|Law|Statute|Bill|Regulation|Framework|Policy|Decree)(?:\s+20\d{2})?)\b/
+      );
+      return { supported: Boolean(m), evidenceSnippet: extractMatchWindow(m) };
+    }
+
+    case "threshold_or_bands": {
+      const figures = cleanText.match(
+        /(?:\d+(?:\.\d+)?\s*%|(?:₦|ngn|naira|\$|usd|£|gbp|€|eur)\s*\d[\d,.]*(?:\s*(?:million|billion|thousand|k|m))?|\b\d{1,3}(?:,\d{3})+\b)/gi
+      );
+      const distinctCount = new Set((figures || []).map((f) => f.toLowerCase().trim())).size;
+      const hasBandWord = /\b(threshold|exempt|band|bands|bracket|brackets|first|next|above|exceeding|taxable income|progressive)\b/i.test(
+        lowerText
+      );
+      const supported = distinctCount >= 2 && hasBandWord;
+      return { supported, evidenceSnippet: supported ? cleanText.slice(0, 160) : null };
+    }
+
+    case "percentage": {
+      const m = cleanText.match(/\b\d+(?:\.\d+)?\s*(?:%|percent|per cent|basis points|bps)\b/i);
+      return { supported: Boolean(m), evidenceSnippet: extractMatchWindow(m) };
+    }
+
+    case "numeric_figure": {
+      const m = cleanText.match(
+        /(?:\$\s?\d[\d,.]*|₦\s?\d[\d,.]*|£\s?\d[\d,.]*|€\s?\d[\d,.]*|\b\d+(?:\.\d+)?\s*(?:%|rpm|tpm|rpd|tokens?|million|billion|thousand|naira|usd|ngn|gbp|eur)\b)/i
+      );
+      return { supported: Boolean(m), evidenceSnippet: extractMatchWindow(m) };
+    }
+
+    case "named_entity_actor": {
+      // Requires a capitalized personal/entity name paired with an actual transaction/appointment/event verb
+      const hasActionVerb =
+        /\b(signed|signs|joined|joins|completed|completes|confirmed|announces|announced|appointed|named|wins|won|transfers?|transferred|departs?|departed|acquired|agrees? to join)\b/i.test(
+          lowerText
+        );
+      const nameMatch = cleanText.match(
+        /\b(?!Premier League|Central Bank|United States|United Kingdom|Apple Support|Breaking News|Official Website|Latest News|Transfer Window|Summer Transfer|Winter Transfer|Monetary Policy|Personal Income|Nigeria Tax)[A-Z][a-z]{2,}\s+[A-Z][a-z]{2,}\b/
+      );
+      const supported = hasActionVerb && Boolean(nameMatch);
+      return { supported, evidenceSnippet: supported ? extractMatchWindow(nameMatch) : null };
+    }
+
+    case "origin_destination": {
+      const m = cleanText.match(
+        /\b(?:joins?|signed|signs|moves?|moved|transfers?|transferred|arrives?|completes?\s+(?:a\s+)?move)\s+(?:[A-Z][A-Za-z\s.'-]{1,30}\s+)?from\s+[A-Z][A-Za-z\s.'-]{2,30}|\bfrom\s+[A-Z][A-Za-z\s.'-]{2,30}\s+to\s+[A-Z][A-Za-z\s.'-]{2,30}\b/
+      );
+      return { supported: Boolean(m), evidenceSnippet: extractMatchWindow(m) };
+    }
+
+    case "announcement_date": {
+      // Must be an EXPLICIT calendar date in the excerpt text itself (NEVER a bare year, NEVER publishedAt alone)
+      const m = cleanText.match(EXPLICIT_CALENDAR_DATE_REGEX);
+      return { supported: Boolean(m), evidenceSnippet: extractMatchWindow(m) };
+    }
+
+    case "effective_date": {
+      // Must have an explicit calendar date in the excerpt paired with effective/commencement language
+      const dateMatch = cleanText.match(EXPLICIT_CALENDAR_DATE_REGEX);
+      const hasEffectiveContext =
+        /\b(effective|takes?\s+effect|commence\w*|in\s+force|applicable\s+from|starting\s+(?:from|on)|beginning\s+(?:on)?)\b/i.test(
+          lowerText
+        );
+      const supported = Boolean(dateMatch) && hasEffectiveContext;
+      return { supported, evidenceSnippet: supported ? extractMatchWindow(dateMatch) : null };
+    }
+
+    case "calendar_date": {
+      const m = cleanText.match(EXPLICIT_CALENDAR_DATE_REGEX);
+      return { supported: Boolean(m), evidenceSnippet: extractMatchWindow(m) };
+    }
+  }
+}
+
+/**
+ * Strict per-source, fact-slot evidence partitioner (domain-neutral):
  * Structurally separates resolved candidates into:
- * - `verifiedSources`: ONLY resolved, non-aggregator sources whose actual retrieved excerpt
- *   supports the topic's subject and satisfies authority requirements (PRIMARY required for
- *   official legal/regulatory/financial/institutional claims).
- * - `unverifiedLeads`: resolved secondary/Wikipedia/context-only sources that do NOT
- *   independently verify the claim (cannot earn VERIFIED status on their own).
+ * - `verifiedSources`: ONLY resolved, non-aggregator, non-generic-homepage, readable sources
+ *   whose actual retrieved excerpt supports the topic's subject and satisfies authority requirements.
+ * - `unverifiedLeads`: resolved secondary/Wikipedia/generic-homepage/unreadable-PDF candidates
+ *   that do NOT independently verify the claim (can NEVER produce VERIFIED status).
  * - `unresolvedSources`: unresolvable aggregator links (e.g., Google News wrappers) with
  *   their wrapper URLs structurally stripped so they can NEVER enter citable model context.
+ *
+ * A topic receives `VERIFIED` ONLY when `verifiedSources.length > 0` AND every requested fact
+ * slot is explicitly supported by at least one qualifying source in `verifiedSources`.
  */
 function partitionAndVerifyTopicSources(
   topic: string,
@@ -1259,27 +1705,21 @@ function partitionAndVerifyTopicSources(
   verifiedSources: VerifiedSource[];
   unverifiedLeads: VerifiedSource[];
   unresolvedSources: UnresolvedSourceRecord[];
+  factSlots: RequestedFactSlot[];
+  unsupportedFactSlots: string[];
   evidenceNote: string;
 } {
   const lowerTopic = topic.toLowerCase();
-  const topicTerms = extractSalientTerms(topic);
   const needsOfficialPrimary =
     /\b(official|officially confirmed|law|act|tax|framework|policy|regulator|central bank|cbn|mpr|government|court|statute|ministry|release|ios|android|api|pricing|rate limit|deprecat|league|federation)\b/i.test(
-      lowerTopic
-    );
-  const needsVersion = /\b(version|release|ios|android|firmware|build|sdk)\b/i.test(lowerTopic);
-  const needsNumber =
-    /\b(rate|mpr|percent|percentage|tax|threshold|band|bands|price|pricing|cost|fee|inflation|interest|gdp|score)\b/i.test(
-      lowerTopic
-    );
-  const needsDate =
-    /\b(latest|current|confirmed|effective|announced|release|recent|as of|date|transfer)\b/i.test(
       lowerTopic
     );
 
   const verifiedSources: VerifiedSource[] = [];
   const unverifiedLeads: VerifiedSource[] = [];
   const unresolvedSources: UnresolvedSourceRecord[] = [];
+  const factSlots = extractRequestedFactSlots(topic);
+  const coreSlot = factSlots.find((s) => s.kind === "core_subject")!;
 
   for (const src of resolvedCandidates) {
     // 1. Structural gate: unresolved aggregator URLs NEVER enter verifiedSources or unverifiedLeads
@@ -1294,97 +1734,118 @@ function partitionAndVerifyTopicSources(
       continue;
     }
 
-    const excerptText = `${src.title} ${src.snippet}`.toLowerCase();
-    // 2. Topical content check: an official domain alone does NOT prove the page supports the claim!
-    const matchedTerms = topicTerms.filter((t) => excerptText.includes(t));
-    const minRequiredTerms = topicTerms.length <= 2 ? 1 : Math.min(2, topicTerms.length);
-    const hasSubstantiveBody = src.snippet.trim().length >= 90;
-    const supportsSubject = matchedTerms.length >= minRequiredTerms && hasSubstantiveBody;
+    // 2. Structural gate: generic root homepages, login/account portals, stores & translation portals NEVER verify claims
+    const portalCheck = isGenericHomepageOrPortalUrl(src.url, src.title, src.snippet);
+    if (portalCheck.isGeneric) {
+      unverifiedLeads.push({
+        ...src,
+        topicLabel: topic,
+        leadReason: portalCheck.reason || "Generic homepage/portal — not a specific supporting document",
+      });
+      continue;
+    }
 
-    // 3. Wikipedia is NEVER primary verification
+    // 3. Structural gate: unreadable PDFs cannot verify PDF body contents
+    if (src.isPdf && src.contentReadable === false) {
+      unverifiedLeads.push({
+        ...src,
+        topicLabel: topic,
+        leadReason: "Official PDF discovered, but full PDF text could not be extracted/inspected server-side",
+      });
+      continue;
+    }
+
+    // 4. Wikipedia is NEVER primary verification
     if (src.provider === "wikipedia_web") {
-      unverifiedLeads.push({ ...src, topicLabel: topic });
+      unverifiedLeads.push({
+        ...src,
+        topicLabel: topic,
+        leadReason: "Wikipedia (secondary reference only — not primary verification)",
+      });
       continue;
     }
 
-    // 4. Authority & claim-support gate
-    if (!supportsSubject) {
-      unverifiedLeads.push({ ...src, topicLabel: topic });
+    // 5. Core subject & substantive content check (an official domain alone never proves support)
+    const coreCheck = verifyFactSlotAgainstSource(coreSlot, topic, src);
+    if (!coreCheck.supported) {
+      unverifiedLeads.push({
+        ...src,
+        topicLabel: topic,
+        leadReason: "Retrieved excerpt lacks substantive support for the core requested subject",
+      });
       continue;
     }
 
+    // 6. Authority gate: official/legal/regulatory/financial/institutional claims require PRIMARY evidence
     if (needsOfficialPrimary) {
-      // Legal, financial, regulatory, institutional, or official release claims require PRIMARY evidence
       if (src.sourceTier === "PRIMARY") {
         verifiedSources.push({ ...src, topicLabel: topic });
       } else {
-        unverifiedLeads.push({ ...src, topicLabel: topic });
+        unverifiedLeads.push({
+          ...src,
+          topicLabel: topic,
+          leadReason: "Secondary source — cannot independently verify official/regulatory/institutional facts",
+        });
       }
     } else {
-      // General news / non-regulatory topics: resolved PRIMARY or substantive non-Wikipedia SECONDARY
       verifiedSources.push({ ...src, topicLabel: topic });
     }
   }
 
-  // Check whether the verifiedSources excerpts actually contain the requested concrete fields
-  const verifiedText = verifiedSources.map((s) => `${s.title} ${s.snippet}`).join(" ");
-  const missingFields: string[] = [];
-
-  if (verifiedSources.length === 0) {
-    if (needsOfficialPrimary) {
-      missingFields.push("no resolved PRIMARY official source supporting the requested claim");
-    } else {
-      missingFields.push("no resolved source with substantive supporting excerpt");
-    }
-  } else {
-    if (needsVersion && !/\b\d+\.\d+(?:\.\d+)?\b/.test(verifiedText)) {
-      missingFields.push("exact version/release number not confirmed in verified source excerpts");
-    }
-    if (
-      needsNumber &&
-      !/(\d+(?:\.\d+)?\s*%|\$\s?\d|₦\s?\d|\b\d[\d,.]*(?:\s?(?:million|billion|thousand|k|m|naira|usd|ngn|gbp|eur))?\b)/i.test(
-        verifiedText
-      )
-    ) {
-      missingFields.push("exact requested numerical figure/percentage/band not confirmed in verified source excerpts");
-    }
-    if (needsDate) {
-      const hasDate =
-        verifiedSources.some((s) => Boolean(s.publishedAt)) ||
-        /\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{1,2},?\s+20\d{2}\b|\b20\d{2}-\d{2}-\d{2}\b|\b202[4-9]\b/i.test(
-          verifiedText
-        );
-      if (!hasDate) {
-        missingFields.push("exact effective/release/confirmation date not confirmed in verified source excerpts");
+  // Evaluate EVERY requested fact slot individually against qualifying verifiedSources only
+  for (const slot of factSlots) {
+    for (const src of verifiedSources) {
+      const check = verifyFactSlotAgainstSource(slot, topic, src);
+      if (check.supported) {
+        slot.supported = true;
+        slot.supportingSourceUrl = src.url;
+        slot.supportingSourceTitle = src.title;
+        slot.evidenceSnippet = check.evidenceSnippet;
+        break;
       }
     }
   }
 
-  if (verifiedSources.length > 0 && missingFields.length === 0) {
+  const unsupportedFactSlots = factSlots
+    .filter((s) => !s.supported)
+    .map((s) => s.label);
+
+  // Strict VERIFIED condition: >= 1 qualifying non-homepage readable source AND 0 unsupported fact slots
+  if (verifiedSources.length > 0 && unsupportedFactSlots.length === 0) {
     return {
       status: "VERIFIED",
       verifiedSources,
       unverifiedLeads,
       unresolvedSources,
-      evidenceNote: `VERIFIED via ${verifiedSources.length} resolved qualifying source(s).`,
+      factSlots,
+      unsupportedFactSlots: [],
+      evidenceNote: `VERIFIED via ${verifiedSources.length} qualifying source(s); all ${factSlots.length} requested fact slot(s) explicitly supported.`,
     };
   }
 
   if (verifiedSources.length > 0 || unverifiedLeads.length > 0) {
     const leadNote =
       unverifiedLeads.length > 0 && verifiedSources.length === 0
-        ? `Only ${unverifiedLeads.length} secondary/unverified lead(s) found`
-        : `${verifiedSources.length} verified source(s), ${unverifiedLeads.length} secondary lead(s)`;
+        ? `Only ${unverifiedLeads.length} unverified lead(s) found (0 qualifying verified sources)`
+        : `${verifiedSources.length} qualifying source(s), ${unverifiedLeads.length} unverified lead(s)`;
     const unresolvedNote =
       unresolvedSources.length > 0
-        ? `; ${unresolvedSources.length} unresolved aggregator link(s) withheld from citations`
+        ? `; ${unresolvedSources.length} unresolved aggregator link(s) withheld`
         : "";
+    const missingSummary =
+      unsupportedFactSlots.length > 0
+        ? unsupportedFactSlots.join("; ")
+        : needsOfficialPrimary
+        ? "no qualifying PRIMARY official document supporting the requested facts"
+        : "requested facts not confirmed in retrieved excerpts";
     return {
       status: "PARTIAL_EVIDENCE",
       verifiedSources,
       unverifiedLeads,
       unresolvedSources,
-      evidenceNote: `PARTIAL_EVIDENCE (${leadNote}${unresolvedNote}). Missing/unverified: ${missingFields.join("; ") || "specific requested fields require primary confirmation"}.`,
+      factSlots,
+      unsupportedFactSlots,
+      evidenceNote: `PARTIAL_EVIDENCE (${leadNote}${unresolvedNote}). Unsupported requested facts: ${missingSummary}.`,
     };
   }
 
@@ -1393,10 +1854,12 @@ function partitionAndVerifyTopicSources(
     verifiedSources: [],
     unverifiedLeads: [],
     unresolvedSources,
+    factSlots,
+    unsupportedFactSlots,
     evidenceNote:
       unresolvedSources.length > 0
         ? `INSUFFICIENT — ${unresolvedSources.length} aggregator headline(s) found but original publisher URLs could not be resolved; zero verified citable sources.`
-        : "INSUFFICIENT — no relevant verified sources retrieved for this topic.",
+        : "INSUFFICIENT — no qualifying verified sources retrieved for the requested facts.",
   };
 }
 
@@ -1431,37 +1894,51 @@ async function researchSingleTopic(topicItem: {
     }
   };
 
-  // Pass 1: Parallel retrieval including Bing Search RSS for direct unmasked publisher/official URLs
-  const bingPrimaryQuery = needsOfficialPrimary && !/\bofficial\b/i.test(query) ? `${query} official` : query;
-  const [officialDocs, bingResults, ddgResults, newsResults] = await Promise.all([
+  // Pass 1: Concise, intent-preserving queries (avoid appending "official" to long queries that collapse Bing RSS)
+  const conciseTerms = extractSalientTerms(query);
+  const conciseQuery = conciseTerms.slice(0, 6).join(" ") || query;
+  const officialDocQuery =
+    needsOfficialPrimary && conciseTerms.length <= 5 && !/\b(official|release|act|communiqu|policy)\b/i.test(conciseQuery)
+      ? `${conciseQuery} official`
+      : conciseQuery;
+
+  const [officialDocs, bingResults, ddgResults, ddgLiteResults, newsResults] = await Promise.all([
     geminiApiDocsQuery ? safeRun(() => fetchOfficialGeminiApiDocs(`${topic} ${query}`)) : Promise.resolve([]),
-    safeRun(() => fetchBingSearchRss(geminiApiDocsQuery ? `site:ai.google.dev ${query}` : bingPrimaryQuery)),
-    safeRun(() => fetchDuckDuckGoWeb(geminiApiDocsQuery ? `site:ai.google.dev ${query}` : query)),
-    geminiApiDocsQuery ? Promise.resolve([]) : safeRun(() => fetchGoogleNewsRss(query)),
+    safeRun(() => fetchBingSearchRss(geminiApiDocsQuery ? `site:ai.google.dev ${conciseQuery}` : officialDocQuery)),
+    safeRun(() => fetchDuckDuckGoWeb(geminiApiDocsQuery ? `site:ai.google.dev ${conciseQuery}` : conciseQuery)),
+    safeRun(() => fetchDuckDuckGoLite(geminiApiDocsQuery ? `site:ai.google.dev ${conciseQuery}` : conciseQuery)),
+    geminiApiDocsQuery ? Promise.resolve([]) : safeRun(() => fetchGoogleNewsRss(conciseQuery)),
   ]);
 
   let rawCandidates: VerifiedSource[] = [
     ...officialDocs,
     ...bingResults,
     ...ddgResults,
+    ...ddgLiteResults,
     ...(devDocsQuery ? newsResults.slice(0, 4) : newsResults),
   ];
 
   let filtered = scoreAndFilterSources(rawCandidates, topic, query);
 
-  // Pass 2 (Recoverable fallback): if verbose query yielded 0 filtered candidates (or zero resolved direct URLs),
-  // retry with a distilled 5-keyword query on Bing RSS + DDG + News + Wikipedia
-  const hasDirectCandidate = filtered.some((s) => s.urlResolved !== false && s.sourceTier !== "UNRESOLVED");
-  if (filtered.length === 0 || !hasDirectCandidate) {
-    const tightQuery = extractSalientTerms(query).slice(0, 5).join(" ");
-    const retryQuery = tightQuery && tightQuery.toLowerCase() !== query.toLowerCase() ? tightQuery : query;
-    const [bingRetry, ddgRetry, newsRetry, wikiFallback] = await Promise.all([
+  // Pass 2 (Recoverable fallback): retry with tighter 4-keyword query when Pass 1 produced zero
+  // direct non-homepage candidates (e.g., only unresolved aggregators or root homepages)
+  const hasDirectSpecificCandidate = filtered.some(
+    (s) =>
+      s.urlResolved !== false &&
+      s.sourceTier !== "UNRESOLVED" &&
+      !isGenericHomepageOrPortalUrl(s.url, s.title, s.snippet).isGeneric
+  );
+  if (filtered.length === 0 || !hasDirectSpecificCandidate) {
+    const tightQuery = conciseTerms.slice(0, 4).join(" ");
+    const retryQuery = tightQuery && tightQuery.toLowerCase() !== conciseQuery.toLowerCase() ? tightQuery : conciseQuery;
+    const [bingRetry, ddgRetry, ddgLiteRetry, newsRetry, wikiFallback] = await Promise.all([
       safeRun(() => fetchBingSearchRss(retryQuery)),
       safeRun(() => fetchDuckDuckGoWeb(retryQuery)),
+      safeRun(() => fetchDuckDuckGoLite(retryQuery)),
       geminiApiDocsQuery ? Promise.resolve([]) : safeRun(() => fetchGoogleNewsRss(retryQuery)),
       safeRun(() => fetchWikipediaSearch(retryQuery)),
     ]);
-    rawCandidates = [...rawCandidates, ...bingRetry, ...ddgRetry, ...newsRetry, ...wikiFallback];
+    rawCandidates = [...rawCandidates, ...bingRetry, ...ddgRetry, ...ddgLiteRetry, ...newsRetry, ...wikiFallback];
     filtered = scoreAndFilterSources(rawCandidates, topic, retryQuery);
   }
 
@@ -1481,7 +1958,7 @@ async function researchSingleTopic(topicItem: {
     dedupedResolved.push(s);
   }
 
-  // Structurally partition into verifiedSources, unverifiedLeads, and unresolvedSources
+  // Structurally partition into verifiedSources, unverifiedLeads, and unresolvedSources with fact-slot checks
   const partitioned = partitionAndVerifyTopicSources(topic, dedupedResolved);
 
   if (rawCandidates.length === 0 && providerErrors >= 2) {
@@ -1493,6 +1970,8 @@ async function researchSingleTopic(topicItem: {
       verifiedSources: [],
       unverifiedLeads: [],
       unresolvedSources: [],
+      factSlots: partitioned.factSlots,
+      unsupportedFactSlots: partitioned.unsupportedFactSlots,
       sources: [],
       providerErrors,
       evidenceNote: "FAILED — all search providers timed out or errored.",
@@ -1507,6 +1986,8 @@ async function researchSingleTopic(topicItem: {
     verifiedSources: partitioned.verifiedSources,
     unverifiedLeads: partitioned.unverifiedLeads,
     unresolvedSources: partitioned.unresolvedSources,
+    factSlots: partitioned.factSlots,
+    unsupportedFactSlots: partitioned.unsupportedFactSlots,
     sources: partitioned.verifiedSources,
     providerErrors,
     evidenceNote: partitioned.evidenceNote,
@@ -1617,6 +2098,15 @@ export async function performLiveWebResearch(params: {
 
       const sections: string[] = [`${header}${noteLine}`];
 
+      if (outcome.factSlots && outcome.factSlots.length > 0) {
+        const slotLines = outcome.factSlots.map((slot) =>
+          slot.supported
+            ? `- [SUPPORTED] ${slot.label} -> ${slot.supportingSourceTitle || "Verified Source"} (${slot.supportingSourceUrl})`
+            : `- [UNSUPPORTED — MUST REPORT AS UNVERIFIED] ${slot.label}`
+        );
+        sections.push(`<REQUESTED_FACT_SLOTS>\n${slotLines.join("\n")}\n</REQUESTED_FACT_SLOTS>`);
+      }
+
       if (outcome.verifiedSources.length > 0) {
         const vLines = outcome.verifiedSources.map((s) => {
           const idx = sourceCounter++;
@@ -1633,8 +2123,12 @@ export async function performLiveWebResearch(params: {
       if (outcome.unverifiedLeads.length > 0) {
         const lLines = outcome.unverifiedLeads.map((s) => {
           const dateTag = s.publishedAt ? ` | Published: ${s.publishedAt}` : "";
-          const kind = s.provider === "wikipedia_web" ? "Wikipedia (secondary reference only)" : "Secondary commentary/lead (NOT primary verification)";
-          return `- ${s.title} (${s.domain}${dateTag}) [${kind}]\n  Reference URL (secondary lead only, DO NOT label as verified official fact): ${s.url}\n  Snippet: ${s.snippet}`;
+          const kind =
+            s.leadReason ||
+            (s.provider === "wikipedia_web"
+              ? "Wikipedia (secondary reference only)"
+              : "Secondary commentary/lead (NOT primary verification)");
+          return `- ${s.title} (${s.domain}${dateTag}) [${kind}]\n  Reference URL (unverified lead only, DO NOT label as verified official fact): ${s.url}\n  Snippet: ${s.snippet}`;
         });
         sections.push(`<UNVERIFIED_SECONDARY_LEADS>\n${lLines.join("\n")}\n</UNVERIFIED_SECONDARY_LEADS>`);
       }
@@ -1745,8 +2239,15 @@ export function buildVerifiedSourcesFooter(reply: string, sources: VerifiedSourc
   if (!sources || sources.length === 0) return "";
   if (REPLY_DECLINES_LIVE_ACCESS_REGEX.test(reply)) return "";
   if (/\[[^\]]+\]\(https?:\/\/[^)]+\)/.test(reply)) return "";
-  // Prefer resolved original publisher URLs; never present unresolved aggregator links as verified official sources
-  const resolved = sources.filter((s) => s.urlResolved !== false && s.sourceTier !== "UNRESOLVED");
+  // Prefer resolved, non-homepage, readable original publisher URLs; never present unresolved aggregator links or unreadable PDFs as verified
+  const resolved = sources.filter(
+    (s) =>
+      s.urlResolved !== false &&
+      s.sourceTier !== "UNRESOLVED" &&
+      !isAggregatorWrapperUrl(s.url) &&
+      !isGenericHomepageOrPortalUrl(s.url, s.title, s.snippet).isGeneric &&
+      !(s.isPdf && s.contentReadable === false)
+  );
   if (resolved.length === 0) return "";
   const top = resolved.slice(0, 4);
   const links = top
