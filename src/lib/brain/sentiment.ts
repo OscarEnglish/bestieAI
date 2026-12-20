@@ -95,14 +95,16 @@ export function extractRetryDelayMs(err: any): number | null {
 export function getGeminiApiKeys(): string[] {
   const rawList: string[] = [];
 
-  if (process.env.GEMINI_API_KEYS) {
-    rawList.push(...process.env.GEMINI_API_KEYS.split(/[,;\r\n]+/));
-  }
-  if (process.env.GEMINI_API_KEY) rawList.push(process.env.GEMINI_API_KEY);
-  if (process.env.GOOGLE_API_KEY) rawList.push(process.env.GOOGLE_API_KEY);
+  const pushSplit = (val?: string) => {
+    if (!val) return;
+    rawList.push(...val.split(/[,;\r\n\s]+/));
+  };
+
+  pushSplit(process.env.GEMINI_API_KEYS);
+  pushSplit(process.env.GEMINI_API_KEY);
+  pushSplit(process.env.GOOGLE_API_KEY);
   for (let i = 1; i <= 10; i++) {
-    const k = process.env[`GEMINI_API_KEY_${i}`];
-    if (k) rawList.push(k);
+    pushSplit(process.env[`GEMINI_API_KEY_${i}`]);
   }
 
   const seen = new Set<string>();
