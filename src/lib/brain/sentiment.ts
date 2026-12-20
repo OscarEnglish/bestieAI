@@ -37,19 +37,34 @@ export interface SentimentPersonaContext {
 }
 
 export const CANDIDATE_MODELS = [
+  "gemini-3.5-flash-lite",
   "gemini-3.1-flash-lite",
 ];
 
-// In-memory cooldown for exhausted/hanging (model + keyIdx) pairs so we don't stall on dead slots
-const slotCooldownUntil = new Map<string, number>();
+// In-memory cooldown for exhausted/hanging (model + keyIdx) pairs so we rotate cleanly across all keys
+const slotCooldownUntil = new Map<string, { until: number; reason: "quota" | "timeout" }>();
 
 export function isModelKeyCoolingDown(model: string, keyIdx: number): boolean {
-  const until = slotCooldownUntil.get(`${model}:${keyIdx}`) || 0;
-  return Date.now() < until;
+  const entry = slotCooldownUntil.get(`${model}:${keyIdx}`);
+  return Boolean(entry && Date.now() < entry.until);
 }
 
-export function markModelKeyCooldown(model: string, keyIdx: number, ms: number = 60_000): void {
-  slotCooldownUntil.set(`${model}:${keyIdx}`, Date.now() + ms);
+export function getModelKeyCooldown(
+  model: string,
+  keyIdx: number
+): { until: number; reason: "quota" | "timeout" } | null {
+  const entry = slotCooldownUntil.get(`${model}:${keyIdx}`);
+  if (!entry || Date.now() >= entry.until) return null;
+  return entry;
+}
+
+export function markModelKeyCooldown(
+  model: string,
+  keyIdx: number,
+  ms: number = 60_000,
+  reason: "quota" | "timeout" = "timeout"
+): void {
+  slotCooldownUntil.set(`${model}:${keyIdx}`, { until: Date.now() + ms, reason });
 }
 
 export class QuotaExhaustedError extends Error {
@@ -85,7 +100,7 @@ export function getGeminiApiKeys(): string[] {
   }
   if (process.env.GEMINI_API_KEY) rawList.push(process.env.GEMINI_API_KEY);
   if (process.env.GOOGLE_API_KEY) rawList.push(process.env.GOOGLE_API_KEY);
-  for (let i = 2; i <= 5; i++) {
+  for (let i = 1; i <= 10; i++) {
     const k = process.env[`GEMINI_API_KEY_${i}`];
     if (k) rawList.push(k);
   }

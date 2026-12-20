@@ -7,7 +7,7 @@ import {
   QuotaExhaustedError,
   isQuotaError,
   extractRetryDelayMs,
-  isModelKeyCoolingDown,
+  getModelKeyCooldown,
   markModelKeyCooldown,
 } from "./sentiment";
 import { getCharacterProfile, buildCharacterPromptSection } from "./characterProfiles";
@@ -181,12 +181,12 @@ export function generateOfflinePersonaReply(
     return followUps[Math.floor(Math.random() * followUps.length)];
   }
 
-  // Default natural conversational response
+  // Honest temporary-network fallback when all live AI models are genuinely unreachable
   if (isAI2) {
-    return `I hear you, but you know I have thoughts on that. What made you bring that up? 😉`;
+    return `connection hiccuped on my end right now, resend that in a second.`;
   }
 
-  return `I hear you on that, ${userNick}. Tell me more about what was on your mind when that happened?`;
+  return `ahh my network glitched for a sec there, ${userNick} — resend that message real quick?`;
 }
 
 /**
@@ -573,15 +573,22 @@ export async function generatePersonaResponse(params: {
 
   for (const model of CANDIDATE_MODELS) {
     for (let keyIdx = 0; keyIdx < clients.length; keyIdx++) {
+      const cd = getModelKeyCooldown(model, keyIdx);
+      if (cd) {
+        if (cd.reason === "quota") {
+          sawQuotaError = true;
+          const rem = Math.max(10_000, cd.until - Date.now());
+          retryDelayMs = retryDelayMs ? Math.min(retryDelayMs, rem) : rem;
+        }
+        continue;
+      }
       const ai = clients[keyIdx];
       try {
         const configObj: Record<string, any> = {
           systemInstruction: systemPrompt,
           temperature: reasoningPlan.temperature,
+          abortSignal: AbortSignal.timeout(15000),
           ...(useSearch ? { tools: [{ googleSearch: {} }] } : {}),
-          ...(!hasAnyAttachment
-            ? { thinkingConfig: { thinkingBudget: reasoningPlan.thinkingBudget } }
-            : {}),
         };
 
         const response = await ai.models.generateContent({
@@ -629,20 +636,31 @@ export async function generatePersonaResponse(params: {
             } catch (noSearchErr: any) {
               if (isQuotaError(noSearchErr)) {
                 sawQuotaError = true;
-                retryDelayMs = retryDelayMs ?? extractRetryDelayMs(noSearchErr);
+                const delay = extractRetryDelayMs(noSearchErr) ?? 60_000;
+                retryDelayMs = retryDelayMs ? Math.min(retryDelayMs, delay) : delay;
+                markModelKeyCooldown(model, keyIdx, delay, "quota");
               }
             }
           } else {
             sawQuotaError = true;
-            retryDelayMs = retryDelayMs ?? extractRetryDelayMs(e);
+            const delay = extractRetryDelayMs(e) ?? 60_000;
+            retryDelayMs = retryDelayMs ? Math.min(retryDelayMs, delay) : delay;
+            markModelKeyCooldown(model, keyIdx, delay, "quota");
           }
           console.warn(`Model ${model} (key #${keyIdx + 1}) quota hit (429), rotating...`);
           continue;
         }
         const status = e?.status || e?.code;
         const errMsg = String(e?.message || "");
-        if (status === 503 || status === 404 || /503|404/i.test(errMsg)) {
-          console.warn(`Model ${model} (key #${keyIdx + 1}) unavailable (${status || "err"}), rotating...`);
+        if (
+          e?.name === "TimeoutError" ||
+          e?.name === "AbortError" ||
+          status === 503 ||
+          status === 404 ||
+          /503|404|abort|timeout/i.test(errMsg)
+        ) {
+          markModelKeyCooldown(model, keyIdx, 30_000, "timeout");
+          console.warn(`Model ${model} (key #${keyIdx + 1}) unavailable (${status || e?.name || "err"}), rotating...`);
           continue;
         }
         try {
@@ -756,13 +774,21 @@ export async function* generatePersonaResponseStream(params: {
 
   for (const model of CANDIDATE_MODELS) {
     for (let keyIdx = 0; keyIdx < clients.length; keyIdx++) {
-      if (isModelKeyCoolingDown(model, keyIdx)) continue;
+      const cd = getModelKeyCooldown(model, keyIdx);
+      if (cd) {
+        if (cd.reason === "quota") {
+          sawQuotaError = true;
+          const rem = Math.max(10_000, cd.until - Date.now());
+          retryDelayMs = retryDelayMs ? Math.min(retryDelayMs, rem) : rem;
+        }
+        continue;
+      }
       const ai = clients[keyIdx];
       try {
         const configObj: Record<string, any> = {
           systemInstruction: systemPrompt,
           temperature: reasoningPlan.temperature,
-          abortSignal: AbortSignal.timeout(15000),
+          abortSignal: AbortSignal.timeout(12000),
           ...(useSearch ? { tools: [{ googleSearch: {} }] } : {}),
         };
 
@@ -838,20 +864,31 @@ export async function* generatePersonaResponseStream(params: {
             } catch (noSearchErr: any) {
               if (isQuotaError(noSearchErr)) {
                 sawQuotaError = true;
-                retryDelayMs = retryDelayMs ?? extractRetryDelayMs(noSearchErr);
+                const delay = extractRetryDelayMs(noSearchErr) ?? 60_000;
+                retryDelayMs = retryDelayMs ? Math.min(retryDelayMs, delay) : delay;
+                markModelKeyCooldown(model, keyIdx, delay, "quota");
               }
             }
           } else {
             sawQuotaError = true;
-            retryDelayMs = retryDelayMs ?? extractRetryDelayMs(e);
+            const delay = extractRetryDelayMs(e) ?? 60_000;
+            retryDelayMs = retryDelayMs ? Math.min(retryDelayMs, delay) : delay;
+            markModelKeyCooldown(model, keyIdx, delay, "quota");
           }
           console.warn(`Streaming model ${model} (key #${keyIdx + 1}) quota hit (429), rotating...`);
           continue;
         }
         const status = e?.status || e?.code;
         const errMsg = String(e?.message || "");
-        if (status === 503 || status === 404 || /503|404/i.test(errMsg)) {
-          console.warn(`Streaming model ${model} (key #${keyIdx + 1}) unavailable (${status || "err"}), rotating...`);
+        if (
+          e?.name === "TimeoutError" ||
+          e?.name === "AbortError" ||
+          status === 503 ||
+          status === 404 ||
+          /503|404|abort|timeout/i.test(errMsg)
+        ) {
+          markModelKeyCooldown(model, keyIdx, 30_000, "timeout");
+          console.warn(`Streaming model ${model} (key #${keyIdx + 1}) unavailable (${status || e?.name || "err"}), rotating...`);
           continue;
         }
         try {
