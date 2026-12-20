@@ -36,7 +36,7 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await req.json();
-    const { action, message, messages, replyToId, personaId, conversationId, stream, attachment, attachments } = body;
+    const { action, message, messages, replyToId, personaId, conversationId, stream, voiceCall, attachment, attachments } = body;
     const userId = authUser.id;
 
     // Handle intelligent conversation initiation during 30s inactivity
@@ -88,6 +88,7 @@ export async function POST(req: NextRequest) {
               conversationId: typeof conversationId === "string" ? conversationId : null,
               message: trimmedMsg,
               replyToId: replyToId || null,
+              voiceCall: Boolean(voiceCall),
               onResearchStart: (statusText) => {
                 controller.enqueue(
                   encoder.encode(

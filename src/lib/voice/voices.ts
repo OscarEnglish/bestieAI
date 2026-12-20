@@ -14,8 +14,12 @@ export const TTS_VOICES: TtsVoiceOption[] = [
   { id: "en-GB-RyanNeural", label: "UK Male (Ryan)", shortLabel: "UK • Male", lang: "en-GB" },
 ];
 
-export const DEFAULT_TTS_VOICE = "en-NG-EzinneNeural";
+export const DEFAULT_TTS_VOICE = "en-GB-RyanNeural";
 
 export function getTtsVoiceOption(voiceId?: string | null): TtsVoiceOption {
-  return TTS_VOICES.find((v) => v.id === voiceId) || TTS_VOICES[0];
+  return (
+    TTS_VOICES.find((v) => v.id === voiceId) ||
+    TTS_VOICES.find((v) => v.id === DEFAULT_TTS_VOICE) ||
+    TTS_VOICES[0]
+  );
 }

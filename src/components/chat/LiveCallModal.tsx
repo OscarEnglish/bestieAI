@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState, useCallback } from "react";
-import { PhoneOff, Mic, MicOff, Volume2, VolumeX, Play } from "lucide-react";
+import { PhoneOff, Mic, MicOff, Volume2, VolumeX, Play, Send } from "lucide-react";
 import { AI_AVATARS, AiAvatarId } from "./avatars";
 import { DEFAULT_TTS_VOICE, TTS_VOICES } from "@/lib/voice/voices";
 
@@ -18,12 +18,11 @@ export interface LiveCallModalProps {
 
 type CallState = "connecting" | "listening" | "thinking" | "speaking" | "muted" | "unsupported";
 
-const VOICE_STORAGE_KEY = "bestie_tts_voice";
-// Tiny silent WAV used to unlock the <audio> element inside the user's tap (iOS/Android autoplay rules)
+const VOICE_STORAGE_KEY = "bestie_tts_voice_v2";
 const SILENT_WAV =
   "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=";
-// Pause after the AI finishes talking before the mic re-opens, so it doesn't hear its own voice tail
-const POST_SPEECH_MIC_DELAY_MS = 550;
+const POST_SPEECH_MIC_DELAY_MS = 250;
+const SILENCE_SUBMIT_MS = 950;
 
 function cleanTextForSpeech(raw: string): string {
   return raw
@@ -44,7 +43,6 @@ function normalizeWords(text: string): string[] {
     .filter(Boolean);
 }
 
-/** True when what the mic "heard" is mostly the AI's own last reply (speaker echo). */
 function looksLikeEcho(heard: string, lastAiText: string): boolean {
   if (!lastAiText) return false;
   const heardWords = normalizeWords(heard);
@@ -60,29 +58,34 @@ function buildGreeting(name?: string | null): string {
   const withName = (s: string) => s.replace(/\{n\}/g, n).replace(/\s+,/g, ",").replace(/\s{2,}/g, " ").trim();
   const options = n
     ? [
-        "Heyy {n}! You called. What's up?",
-        "Ahh {n}, voice call? I'm here o. Talk to me.",
-        "Hello hello! {n}, how far? What's happening?",
-        "Yoo {n}! Perfect timing. What's on your mind?",
-        "{n}! I dey here. Gist me, what's up?",
+        "Hey {n}, what's up?",
+        "Yo {n}, I'm here. Talk to me.",
+        "Hello {n}, how are you doing?",
+        "Hey {n}, what's on your mind?",
       ]
     : [
-        "Heyy! You called. What's up?",
-        "Hello hello! How far? What's happening?",
-        "Yoo! Perfect timing. What's on your mind?",
-        "I dey here. Gist me, what's up?",
+        "Hey, what's up?",
+        "Yo, I'm here. Talk to me.",
+        "Hello, how are you doing?",
+        "What's on your mind?",
       ];
   return withName(options[Math.floor(Math.random() * options.length)]);
 }
 
-function pickBrowserVoice(preferredLang = "en"): SpeechSynthesisVoice | null {
+function getRecognitionLang(voiceId: string): string {
+  if (voiceId.startsWith("en-US")) return "en-US";
+  if (voiceId.startsWith("en-NG")) return "en-NG";
+  return "en-GB";
+}
+
+function pickBrowserVoice(preferredLang = "en-GB"): SpeechSynthesisVoice | null {
   if (typeof window === "undefined" || !("speechSynthesis" in window)) return null;
   const voices = window.speechSynthesis.getVoices();
   if (!voices || voices.length === 0) return null;
   const lang = preferredLang.toLowerCase();
   return (
     voices.find((v) => v.lang.toLowerCase() === lang) ||
-    voices.find((v) => /^en-(US|GB|NG)/i.test(v.lang) && /natural|samantha|google|aria|ava|daniel|serena|enhanced/i.test(v.name)) ||
+    voices.find((v) => /^en-(GB|US|NG)/i.test(v.lang) && /natural|ryan|daniel|samantha|google|aria|serena|enhanced/i.test(v.name)) ||
     voices.find((v) => /^en/i.test(v.lang)) ||
     voices[0] ||
     null
@@ -103,6 +106,7 @@ export function LiveCallModal({
   const [muted, setMuted] = useState(false);
   const [speakerOn, setSpeakerOn] = useState(true);
   const [audioBlocked, setAudioBlocked] = useState(false);
+  const [micPermissionTip, setMicPermissionTip] = useState(false);
   const [selectedVoice, setSelectedVoice] = useState<string>(DEFAULT_TTS_VOICE);
   const [voiceSource, setVoiceSource] = useState<"edge" | "browser" | null>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
@@ -116,8 +120,9 @@ export function LiveCallModal({
   const chatAbortRef = useRef<AbortController | null>(null);
   const safetyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const relistenTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const silenceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingTranscriptRef = useRef("");
 
-  // Monotonic tokens: any callback from an older speech/turn is ignored -> no double voices, no stale replies
   const speechTokenRef = useRef(0);
   const turnTokenRef = useRef(0);
 
@@ -158,11 +163,12 @@ export function LiveCallModal({
   const clearTimers = useCallback(() => {
     if (safetyTimerRef.current) clearTimeout(safetyTimerRef.current);
     if (relistenTimerRef.current) clearTimeout(relistenTimerRef.current);
+    if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
     safetyTimerRef.current = null;
     relistenTimerRef.current = null;
+    silenceTimerRef.current = null;
   }, []);
 
-  /** Must run inside a user tap: unlocks <audio> and speechSynthesis for the rest of the call. */
   const unlockAudio = useCallback(() => {
     const player = getPlayer();
     if (player && !player.src) {
@@ -172,7 +178,6 @@ export function LiveCallModal({
         const p = player.play();
         if (p && typeof p.then === "function") {
           p.then(() => {
-            // Only pause if a real reply hasn't already taken over the player
             if (player.src === SILENT_WAV) player.pause();
             player.muted = false;
           }).catch(() => {
@@ -194,7 +199,6 @@ export function LiveCallModal({
     }
   }, [getPlayer]);
 
-  /** Stops ALL AI audio (Edge + device voice) and invalidates any pending speech callbacks. */
   const stopSpeaking = useCallback(() => {
     speechTokenRef.current += 1;
     if (safetyTimerRef.current) clearTimeout(safetyTimerRef.current);
@@ -206,7 +210,6 @@ export function LiveCallModal({
 
     const player = audioRef.current;
     if (player) {
-      // Detach handlers FIRST so pausing/clearing never triggers a fallback voice (old double-voice bug)
       player.onended = null;
       player.onerror = null;
       player.onloadedmetadata = null;
@@ -226,8 +229,13 @@ export function LiveCallModal({
   }, []);
 
   const stopRecognition = useCallback(() => {
+    if (silenceTimerRef.current) {
+      clearTimeout(silenceTimerRef.current);
+      silenceTimerRef.current = null;
+    }
+    pendingTranscriptRef.current = "";
     const rec = recognitionRef.current;
-    recognitionRef.current = null; // detach first so its onend/onresult are ignored
+    recognitionRef.current = null;
     try {
       rec?.abort();
     } catch {}
@@ -241,10 +249,6 @@ export function LiveCallModal({
     }, delayMs);
   }, []);
 
-  /**
-   * Speak one AI line. Edge HD voice first; device voice ONLY if Edge fails.
-   * Exactly one voice can ever be active because every new call bumps speechTokenRef.
-   */
   const speakText = useCallback(
     async (text: string) => {
       stopSpeaking();
@@ -292,10 +296,10 @@ export function LiveCallModal({
         } catch {}
         const meta = TTS_VOICES.find((v) => v.id === selectedVoiceRef.current);
         const u = new SpeechSynthesisUtterance(cleaned);
-        const v = pickBrowserVoice(meta?.lang || "en");
+        const v = pickBrowserVoice(meta?.lang || "en-GB");
         if (v) u.voice = v;
-        u.lang = v?.lang || meta?.lang || "en-US";
-        u.rate = 1;
+        u.lang = v?.lang || meta?.lang || "en-GB";
+        u.rate = 1.03;
         u.onend = finish;
         u.onerror = finish;
         armSafety(Math.min(30000, 3000 + cleaned.length * 90));
@@ -306,8 +310,7 @@ export function LiveCallModal({
         }
       };
 
-      // Generous safety net while the MP3 is fetched; replaced with the real duration once known
-      armSafety(20000);
+      armSafety(16000);
 
       try {
         const controller = new AbortController();
@@ -333,7 +336,7 @@ export function LiveCallModal({
         player.onloadedmetadata = () => {
           if (token !== speechTokenRef.current) return;
           const d = player.duration;
-          if (Number.isFinite(d) && d > 0) armSafety(Math.round(d * 1000) + 2500);
+          if (Number.isFinite(d) && d > 0) armSafety(Math.round(d * 1000) + 2000);
         };
         player.onended = finish;
         player.onerror = () => {
@@ -350,7 +353,6 @@ export function LiveCallModal({
         } catch (playErr: any) {
           if (token !== speechTokenRef.current) return;
           if (playErr?.name === "NotAllowedError") {
-            // Phone blocked autoplay: keep the caption + show "Tap to hear", then go back to listening
             player.onended = null;
             player.onerror = null;
             setAudioBlocked(true);
@@ -371,17 +373,24 @@ export function LiveCallModal({
 
   const sendUtterance = useCallback(
     async (spoken: string) => {
-      const now = Date.now();
-      if (lastSentRef.current.text === spoken.toLowerCase() && now - lastSentRef.current.at < 4000) {
-        scheduleListen(300);
+      stopRecognition();
+      const cleanedSpoken = spoken.trim();
+      if (!cleanedSpoken || looksLikeEcho(cleanedSpoken, lastAiTextRef.current)) {
+        scheduleListen(200);
         return;
       }
-      lastSentRef.current = { text: spoken.toLowerCase(), at: now };
+
+      const now = Date.now();
+      if (lastSentRef.current.text === cleanedSpoken.toLowerCase() && now - lastSentRef.current.at < 3500) {
+        scheduleListen(250);
+        return;
+      }
+      lastSentRef.current = { text: cleanedSpoken.toLowerCase(), at: now };
 
       const turn = ++turnTokenRef.current;
       busyRef.current = true;
       setCallState("thinking");
-      setLiveCaption(spoken);
+      setLiveCaption(cleanedSpoken);
       setAudioBlocked(false);
 
       try {
@@ -396,41 +405,78 @@ export function LiveCallModal({
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            message: spoken,
+            message: cleanedSpoken,
             personaId: pid,
             conversationId: cid || undefined,
-            stream: false,
+            stream: true,
+            voiceCall: true,
           }),
           signal: controller.signal,
         });
-        const data = await res.json().catch(() => ({}));
+
         if (turn !== turnTokenRef.current || !openRef.current) return;
 
-        const replyText =
-          typeof data?.reply === "string" && data.reply.trim()
-            ? data.reply.trim()
-            : data?.quota_exhausted
-            ? "My free-tier quota is finished right now. Let's talk when it renews."
-            : "Sorry, I didn't catch that. Say it again?";
+        if (res.status === 429) {
+          const msg = "My free-tier quota is finished right now. Let's talk when it renews.";
+          setAiCaption(msg);
+          await speakText(msg);
+          return;
+        }
+
+        if (!res.ok || !res.body) {
+          throw new Error(`chat_${res.status}`);
+        }
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        let streamedText = "";
+        let finalReply = "";
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (turn !== turnTokenRef.current || !openRef.current) return;
+
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split("\n");
+          buffer = lines.pop() || "";
+
+          for (const line of lines) {
+            if (!line.startsWith("data: ")) continue;
+            try {
+              const evt = JSON.parse(line.slice(6));
+              if (evt.type === "chunk" && typeof evt.text === "string") {
+                streamedText += evt.text;
+                setAiCaption(streamedText);
+              } else if (evt.type === "done") {
+                finalReply = (typeof evt.reply === "string" && evt.reply.trim()) || streamedText;
+              } else if (evt.type === "error") {
+                throw new Error(evt.error || "stream_error");
+              }
+            } catch {}
+          }
+        }
+
+        const replyText = (finalReply || streamedText).trim() || "Sorry, I didn't catch that. Say it again?";
+        if (turn !== turnTokenRef.current || !openRef.current) return;
 
         setAiCaption(replyText);
-        if (typeof data?.reply === "string" && data.reply.trim()) {
-          callbacksRef.current.onTurnCompleted?.(spoken, replyText);
-        }
+        callbacksRef.current.onTurnCompleted?.(cleanedSpoken, replyText);
         await speakText(replyText);
       } catch (err: any) {
         if (err?.name === "AbortError" || turn !== turnTokenRef.current) return;
         busyRef.current = false;
         setAiCaption("Network hiccup. Say that again?");
-        if (openRef.current && !mutedRef.current) scheduleListen(900);
+        if (openRef.current && !mutedRef.current) scheduleListen(800);
       }
     },
-    [scheduleListen, speakText]
+    [scheduleListen, speakText, stopRecognition]
   );
 
   const startListening = useCallback(() => {
     if (!openRef.current || mutedRef.current || busyRef.current) return;
-    if (recognitionRef.current) return; // already listening -> never run two recognizers
+    if (recognitionRef.current) return;
 
     const SpeechRec =
       typeof window !== "undefined"
@@ -443,7 +489,7 @@ export function LiveCallModal({
     }
 
     const rec = new SpeechRec();
-    rec.lang = "en-US";
+    rec.lang = getRecognitionLang(selectedVoiceRef.current);
     rec.interimResults = true;
     rec.continuous = false;
     rec.maxAlternatives = 1;
@@ -453,9 +499,23 @@ export function LiveCallModal({
     let interimText = "";
     let fatal = false;
     let handled = false;
+    pendingTranscriptRef.current = "";
+
+    const commitCaptured = () => {
+      if (handled || fatal) return;
+      if (silenceTimerRef.current) {
+        clearTimeout(silenceTimerRef.current);
+        silenceTimerRef.current = null;
+      }
+      const spoken = (finalText || interimText || pendingTranscriptRef.current).trim();
+      if (!spoken) return;
+      handled = true;
+      void sendUtterance(spoken);
+    };
 
     rec.onstart = () => {
       if (recognitionRef.current !== rec) return;
+      setMicPermissionTip(false);
       setCallState("listening");
     };
 
@@ -466,7 +526,6 @@ export function LiveCallModal({
         const piece = String(event.results[i][0]?.transcript || "").trim();
         if (!piece) continue;
         if (event.results[i].isFinal) {
-          // iOS sometimes re-sends the whole sentence as a new final result -> avoid doubling it
           const lowerFinal = finalText.toLowerCase();
           const lowerPiece = piece.toLowerCase();
           if (!lowerFinal) finalText = piece;
@@ -478,7 +537,13 @@ export function LiveCallModal({
       }
       interimText = interim.trim();
       const shown = (finalText || interimText).trim();
-      if (shown) setLiveCaption(shown);
+      if (shown) {
+        pendingTranscriptRef.current = shown;
+        setLiveCaption(shown);
+        // Auto-send quickly after a 950ms pause instead of waiting for slow browser silence timeout
+        if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
+        silenceTimerRef.current = setTimeout(commitCaptured, SILENCE_SUBMIT_MS);
+      }
     };
 
     rec.onerror = (ev: any) => {
@@ -486,27 +551,26 @@ export function LiveCallModal({
       const code = ev?.error;
       if (code === "not-allowed" || code === "service-not-allowed" || code === "audio-capture") {
         fatal = true;
+        setMicPermissionTip(true);
         setCallState("unsupported");
         setLiveCaption("Mic access is blocked. Allow microphone for this site, then call again.");
       }
-      // onend always follows onerror; restart is handled there (prevents double recognizers)
     };
 
     rec.onend = () => {
       if (recognitionRef.current !== rec) return;
       recognitionRef.current = null;
+      if (silenceTimerRef.current) {
+        clearTimeout(silenceTimerRef.current);
+        silenceTimerRef.current = null;
+      }
       if (handled || fatal) return;
       handled = true;
       if (!openRef.current || mutedRef.current || busyRef.current) return;
 
-      const spoken = (finalText || interimText).trim();
+      const spoken = (finalText || interimText || pendingTranscriptRef.current).trim();
       if (!spoken) {
-        scheduleListen(250);
-        return;
-      }
-      if (looksLikeEcho(spoken, lastAiTextRef.current)) {
-        // Mic heard the AI's own voice from the speaker -> ignore it
-        scheduleListen(250);
+        scheduleListen(200);
         return;
       }
       void sendUtterance(spoken);
@@ -516,19 +580,29 @@ export function LiveCallModal({
       rec.start();
     } catch {
       recognitionRef.current = null;
-      scheduleListen(600);
+      scheduleListen(500);
     }
   }, [scheduleListen, sendUtterance]);
 
   startListeningRef.current = startListening;
 
-  // Call lifecycle: AI greets first, then the mic opens
   useEffect(() => {
     if (!open) return;
 
-    // This effect runs right after the Call-button tap, so unlocking audio here counts as a user gesture
     unlockAudio();
     if (typeof window !== "undefined" && "speechSynthesis" in window) window.speechSynthesis.getVoices();
+
+    // Check mic permission state so we can show a helpful iOS/browser tip only if it isn't permanently allowed yet
+    if (typeof navigator !== "undefined" && navigator.permissions?.query) {
+      navigator.permissions
+        .query({ name: "microphone" as PermissionName })
+        .then((status) => {
+          if (openRef.current && status.state !== "granted") {
+            setMicPermissionTip(true);
+          }
+        })
+        .catch(() => {});
+    }
 
     setElapsedSec(0);
     setMuted(false);
@@ -546,7 +620,7 @@ export function LiveCallModal({
     setAiCaption(greeting);
     const greetTimer = setTimeout(() => {
       if (openRef.current) void speakText(greeting);
-    }, 350);
+    }, 250);
 
     const clock = setInterval(() => setElapsedSec((s) => s + 1), 1000);
 
@@ -564,6 +638,7 @@ export function LiveCallModal({
       lastAiTextRef.current = "";
       setAiCaption("");
       setLiveCaption("");
+      setMicPermissionTip(false);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
@@ -589,7 +664,7 @@ export function LiveCallModal({
     if (!next && callState === "speaking") {
       stopSpeaking();
       busyRef.current = false;
-      if (openRef.current && !mutedRef.current) scheduleListen(200);
+      if (openRef.current && !mutedRef.current) scheduleListen(150);
     }
   };
 
@@ -609,6 +684,13 @@ export function LiveCallModal({
     speakerOnRef.current = true;
     turnTokenRef.current += 1;
     void speakText(aiCaption);
+  };
+
+  const sendCapturedNow = () => {
+    const spoken = (pendingTranscriptRef.current || liveCaption).trim();
+    if (!spoken || callState !== "listening") return;
+    unlockAudio();
+    void sendUtterance(spoken);
   };
 
   const endCall = () => {
@@ -660,6 +742,12 @@ export function LiveCallModal({
             </span>
           )}
         </div>
+        {micPermissionTip && (
+          <p className="text-[10px] text-amber-300/90 leading-snug pt-1">
+            iPhone tip: tap <strong className="text-white">aA</strong> in Safari → Website Settings → Microphone →{" "}
+            <strong className="text-white">Allow</strong> so it stops asking every time.
+          </p>
+        )}
       </div>
 
       {/* Center Avatar + Captions */}
@@ -682,7 +770,21 @@ export function LiveCallModal({
         </div>
 
         <div className="space-y-3 min-h-[84px]">
-          {liveCaption && <p className="text-xs text-zinc-400 italic">&ldquo;{liveCaption}&rdquo;</p>}
+          {liveCaption && (
+            <div className="space-y-1.5">
+              <p className="text-xs text-zinc-300 italic">&ldquo;{liveCaption}&rdquo;</p>
+              {callState === "listening" && pendingTranscriptRef.current && (
+                <button
+                  type="button"
+                  onClick={sendCapturedNow}
+                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-[11px] font-medium text-emerald-200 hover:bg-emerald-500/30"
+                >
+                  <Send className="w-3 h-3" />
+                  <span>Send now</span>
+                </button>
+              )}
+            </div>
+          )}
           {aiCaption && (
             <div className="space-y-2">
               <p className="text-sm font-medium text-emerald-200 flex items-center justify-center gap-1.5">

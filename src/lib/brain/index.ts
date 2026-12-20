@@ -990,6 +990,7 @@ export async function prepareStreamingTurn(params: {
   conversationId?: string | null;
   message: string;
   replyToId?: string | null;
+  voiceCall?: boolean;
   simulateSearchFailure?: boolean;
   onResearchStart?: (statusText: string) => void;
 }) {
@@ -1146,8 +1147,12 @@ export async function prepareStreamingTurn(params: {
     collectiveUpgrades,
   };
 
+  const modelInputMessage = params.voiceCall
+    ? `[LIVE VOICE CALL: Reply like a real phone call — 1 to 2 short spoken sentences max (~25 words), natural tone, no lists or markdown.]\n${params.message}`
+    : params.message;
+
   const tokenStream = generatePersonaResponseStream({
-    message: params.message,
+    message: modelInputMessage,
     history: recentHistory,
     context: brainContext,
     evaluation,
