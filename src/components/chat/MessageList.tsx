@@ -112,6 +112,7 @@ export interface MessageListProps {
   customWallpaper?: string | null;
   wallpaperDim?: number;
   userDisplayName?: string;
+  researchStatus?: string | null;
   messagesEndRef: React.RefObject<HTMLDivElement | null>;
 }
 
@@ -260,6 +261,7 @@ export function MessageList({
   customWallpaper = null,
   wallpaperDim = 62,
   userDisplayName = "You",
+  researchStatus = null,
   messagesEndRef,
 }: MessageListProps) {
   const theme = CHAT_THEMES[themeId] || CHAT_THEMES.midnight;
@@ -825,11 +827,18 @@ export function MessageList({
             >
               {AI_AVATARS[aiAvatar]?.emoji || "🧸"}
             </div>
-            <div className="px-3.5 py-2 rounded-2xl rounded-bl-sm bg-white/10 border border-white/15 backdrop-blur-md flex items-center gap-1.5">
-              <span className="text-[11px] font-medium text-zinc-200 mr-1">{personaName}</span>
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-bounce [animation-delay:-0.3s]" />
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-bounce [animation-delay:-0.15s]" />
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-bounce" />
+            <div className="px-3.5 py-2 rounded-2xl rounded-bl-sm bg-white/10 border border-white/15 backdrop-blur-md flex flex-col gap-1 max-w-[82%] sm:max-w-[70%]">
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11px] font-medium text-zinc-200 mr-1">{personaName}</span>
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-bounce [animation-delay:-0.3s]" />
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-bounce [animation-delay:-0.15s]" />
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-bounce" />
+              </div>
+              {researchStatus && (
+                <span className="text-[12px] italic text-zinc-300/90 leading-snug">
+                  {researchStatus}
+                </span>
+              )}
             </div>
           </div>
         )}

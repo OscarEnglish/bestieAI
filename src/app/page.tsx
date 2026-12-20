@@ -93,6 +93,7 @@ export default function BestieChatPage() {
 
   const [loading, setLoading] = useState(false);
   const [isTyping, setIsTyping] = useState(false);
+  const [researchStatus, setResearchStatus] = useState<string | null>(null);
   const [initialLoading, setInitialLoading] = useState(true);
   const [resetting, setResetting] = useState(false);
   const [syncingWorld, setSyncingWorld] = useState(false);
@@ -767,11 +768,16 @@ export default function BestieChatPage() {
           for (const line of lines) {
             if (!line.startsWith("data: ")) continue;
             const payload = JSON.parse(line.slice(6));
-            if (payload.type === "chunk" && payload.text) {
+            if (payload.type === "research_status" && payload.text) {
+              setResearchStatus(String(payload.text));
+              setIsTyping(true);
+              scrollToBottom();
+            } else if (payload.type === "chunk" && payload.text) {
               accumulated += payload.text;
               const display = accumulated.replace(/^\[REACT:[^\]]+\]\s*/i, "");
               if (!addedBubble) {
                 addedBubble = true;
+                setResearchStatus(null);
                 setIsTyping(false);
                 setMessages((prev) => [
                   ...prev,
@@ -791,6 +797,7 @@ export default function BestieChatPage() {
               }
               scrollToBottom();
             } else if (payload.type === "done") {
+              setResearchStatus(null);
               if (typeof payload.has_gemini_key === "boolean") setHasGeminiKey(payload.has_gemini_key);
               if (payload.conversationId) {
                 setActiveConversationId(payload.conversationId);
@@ -837,9 +844,11 @@ export default function BestieChatPage() {
               if (typeof payload.is_locked === "boolean") setIsLocked(payload.is_locked);
             } else if (payload.type === "quota_exhausted") {
               activateQuotaLockout(payload.renew_at);
+              setResearchStatus(null);
               setIsTyping(false);
               return;
             } else if (payload.type === "error") {
+              setResearchStatus(null);
               throw new Error(payload.error || "Stream failed");
             }
           }
@@ -1017,6 +1026,7 @@ export default function BestieChatPage() {
       isProcessingQueueRef.current = false;
       setLoading(false);
       setIsTyping(false);
+      setResearchStatus(null);
 
       if (outgoingQueueRef.current.length > 0 && !batchTimerRef.current) {
         processNextInQueue();
@@ -1504,6 +1514,7 @@ export default function BestieChatPage() {
           personaName={personaNickname || persona?.name || "Bestie AI"}
           isAngry={mood === "ANGRY"}
           isTyping={isTyping}
+          researchStatus={researchStatus}
           initialLoading={initialLoading}
           highlightedMessageId={highlightedMessageId}
           onStartReply={handleStartReply}

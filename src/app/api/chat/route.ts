@@ -63,22 +63,15 @@ export async function POST(req: NextRequest) {
 
     const hasAttachments = Boolean(attachment) || (Array.isArray(attachments) && attachments.length > 0);
 
-    // Fast streaming path for single text messages (when no attachment is sent)
+    // Fast streaming path for single text messages (when no attachment is sent).
+    // Opens the SSE response immediately BEFORE live research runs so ordinary chats stream fast
+    // and research-dependent turns emit immediate persona-voiced status feedback.
     if (stream === true && hasSingle && !hasMulti && !hasAttachments) {
       const trimmedMsg = message.trim();
       const metaUsername =
         (typeof authUser.user_metadata?.username === "string" && authUser.user_metadata.username) ||
         (typeof authUser.user_metadata?.nickname === "string" && authUser.user_metadata.nickname) ||
         null;
-      const prepared = await prepareStreamingTurn({
-        userId,
-        email: authUser.email,
-        username: metaUsername,
-        personaId,
-        conversationId: typeof conversationId === "string" ? conversationId : null,
-        message: trimmedMsg,
-        replyToId: replyToId || null,
-      });
 
       const encoder = new TextEncoder();
       let fullText = "";
@@ -87,6 +80,23 @@ export async function POST(req: NextRequest) {
         async start(controller) {
           let firstTokenMs = 0;
           try {
+            const prepared = await prepareStreamingTurn({
+              userId,
+              email: authUser.email,
+              username: metaUsername,
+              personaId,
+              conversationId: typeof conversationId === "string" ? conversationId : null,
+              message: trimmedMsg,
+              replyToId: replyToId || null,
+              onResearchStart: (statusText) => {
+                controller.enqueue(
+                  encoder.encode(
+                    `data: ${JSON.stringify({ type: "research_status", text: statusText })}\n\n`
+                  )
+                );
+              },
+            });
+
             for await (const chunk of prepared.tokenStream) {
               if (!firstTokenMs) {
                 firstTokenMs = Math.round(performance.now() - prepared.tStart);
@@ -161,6 +171,7 @@ export async function POST(req: NextRequest) {
                 )
               );
             } else {
+              console.error("Error in /api/chat SSE stream:", err);
               controller.enqueue(
                 encoder.encode(
                   `data: ${JSON.stringify({ type: "error", error: err?.message || "Stream error" })}\n\n`

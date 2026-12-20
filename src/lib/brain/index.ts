@@ -42,7 +42,11 @@ import {
   VisionAnalysisResult,
 } from "./visionAnalysis";
 import { resolveMultimodalContext } from "./multimodalContext";
-import { performLiveWebResearch } from "./webResearch";
+import {
+  performLiveWebResearch,
+  needsLiveResearch,
+  getPersonaResearchStatusMessage,
+} from "./webResearch";
 import {
   generateMultiMessageResponses,
   generatePersonaResponse,
@@ -987,6 +991,7 @@ export async function prepareStreamingTurn(params: {
   message: string;
   replyToId?: string | null;
   simulateSearchFailure?: boolean;
+  onResearchStart?: (statusText: string) => void;
 }) {
   const tStart = performance.now();
   const tDbReadStart = performance.now();
@@ -1082,6 +1087,17 @@ export async function prepareStreamingTurn(params: {
 
   // Streaming turns have no fresh current-turn uploaded attachments;
   // historical multimodalContext.referencedImages must NOT disable live web research.
+  if (
+    params.onResearchStart &&
+    needsLiveResearch({
+      message: params.message,
+      history: recentHistory,
+      hasAttachments: false,
+    })
+  ) {
+    params.onResearchStart(getPersonaResearchStatusMessage(persona.name));
+  }
+
   const webResearch = await performLiveWebResearch({
     message: params.message,
     history: recentHistory,

@@ -1,4 +1,5 @@
 import type { ChatHistoryMessage } from "./personas";
+import { getCharacterProfile } from "./characterProfiles";
 
 /**
  * Phase 9 (Corrected) — Live Knowledge, Web Research & Source Verification Engine
@@ -120,9 +121,11 @@ export interface WebResearchResult {
   errorNote?: string;
 }
 
-// Explicit signals that require live/current external knowledge across ALL domains
+// Explicit signals that genuinely require live/current external knowledge across ALL domains.
+// Avoids broad everyday expressions ("right now", "this week", "this year", "table", generic "transfer")
+// so ordinary personal conversations and debates never trigger unnecessary web searches.
 const LIVE_RESEARCH_REGEX =
-  /\b(latest|breaking news|recent news|news about|news in|current price|pricing|how much (?:is|does) .+ cost|price of|prices of|rate limit|rate limits|usage limit|usage limits|free tier|quota|exchange rate|interest rate|inflation rate|naira to dollar|dollar to naira|usd to ngn|stock price|bitcoin price|crypto price|weather in|match score|fixtures|standings|table|who won|transfer|confirmed transfer|premier league|champions league|who is the (?:current )?(?:president|prime minister|ceo|governor|coach|manager|champion|minister)|government policy|tax framework|income tax|tax law|tax act|current law|current policy|legislation|regulation|cbn|central bank|announced|announcement|officially confirmed|official docs|official documentation|documentation for|latest version|current version|ios release|android release|release notes|changelog|released|came out|come out recently|anything better come out|new model|newest|update on|as of (?:now|today|202[5-9]|203\d)|in 202[5-9]|right now|today's|this week|this month|this year|currently available|outdated|still true|still supported|deprecated|deprecations)\b/i;
+  /\b(latest news|breaking news|recent news|news about|news in|what(?:'s| is) happening (?:right now|today|this week|in the news)|current price|pricing|how much (?:is|does) .+ cost|price of|prices of|rate limit|rate limits|usage limit|usage limits|free tier|api quota|exchange rate|interest rate|inflation rate|monetary policy rate|\bmpr\b|naira to dollar|dollar to naira|usd to ngn|stock price|bitcoin price|crypto price|weather in|match score|live score|fixtures|standings|league table|who won|(?:confirmed|latest|official|football|premier league|summer|winter|club|player)\s+transfers?|transfer\s+(?:news|window|rumou?r|deal|confirmed)|premier league|champions league|who is the (?:current )?(?:president|prime minister|ceo|governor|coach|manager|champion|minister)|government policy|tax framework|income tax|tax law|tax act|current law|current policy|legislation|regulation|cbn|central bank|official announcement|officially confirmed|official docs|official documentation|documentation for|latest version|current version|latest stable|ios release|android release|release notes|release date|changelog|came out recently|come out recently|anything better come out|latest model|newest model|new models?|as of (?:today|202[5-9]|203\d)|deprecated|deprecations)\b/i;
 
 // Contextual follow-up phrases that need live search ONLY when recent history involves products/news/tech/prices
 const CONTEXTUAL_FOLLOWUP_RESEARCH_REGEX =
@@ -131,9 +134,20 @@ const CONTEXTUAL_FOLLOWUP_RESEARCH_REGEX =
 const HISTORY_RESEARCH_TOPIC_REGEX =
   /\b(laptop|phone|iphone|samsung|macbook|gpu|camera|car|software|framework|next\.?js|react|python|api|sdk|library|price|pricing|budget|naira|dollar|news|election|policy|match|league|club|company|stock|crypto|release|version|model|gemini)\b/i;
 
-// Ordinary personal/casual/creative queries that should NEVER trigger web search
+// Ordinary personal, emotional, creative, or casual conversational patterns that should NOT trigger search
 const NO_SEARCH_PERSONAL_REGEX =
-  /^(hey|hi|hello|sup|yo|good\s?(morning|afternoon|evening|night)|how are you|what's up|wetin dey|i'm bored|i feel|my boss|my ex|my friend|i miss|help me write a poem|write a story|tell me a joke)\b/i;
+  /(?:^(?:hey|hi|hello|sup|yo|good\s?(?:morning|afternoon|evening|night)|how are you|what's up|wetin dey|help me write|write a (?:poem|story|letter)|tell me a joke)\b|\b(?:i'm bored|im bored|i feel|i'm tired|im tired|my boss|my ex|my friend|my mom|my dad|my gf|my bf|i miss|should i text|transfer money to|send money to|unpopular opinion|hot take|play a game)\b)/i;
+
+/**
+ * Returns a 0ms, zero-Gemini-call, persona-aligned transient status line shown while live research runs.
+ */
+export function getPersonaResearchStatusMessage(personaName?: string | null): string {
+  const profile = getCharacterProfile(personaName);
+  if (profile.key === "AI-2") {
+    return "hold on, checking the latest verified details on that.";
+  }
+  return "give me a sec, checking the latest on that real quick 👀";
+}
 
 // Primary official, institutional, regulatory, league, and developer domains
 const PRIMARY_AUTHORITATIVE_DOMAINS = new Set([
