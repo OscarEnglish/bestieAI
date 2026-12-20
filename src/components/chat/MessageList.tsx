@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState, useRef, useLayoutEffect } from "react";
-import { Bot, Reply, Sparkles, History, ThumbsUp, ThumbsDown, SmilePlus, Pencil, Check, X, Loader2, FileText, Film, Trash2 } from "lucide-react";
+import { Bot, Reply, Sparkles, History, ThumbsUp, ThumbsDown, SmilePlus, Pencil, Check, X, Loader2, FileText, Film, Trash2, ChevronDown } from "lucide-react";
 import { CHAT_THEMES, ChatThemeId } from "./themes";
 import { AI_AVATARS, AiAvatarId } from "./avatars";
 
@@ -266,10 +266,15 @@ export function MessageList({
   const [swipingId, setSwipingId] = React.useState<string | null>(null);
   const [swipeOffset, setSwipeOffset] = React.useState<number>(0);
   const [openReactId, setOpenReactId] = useState<string | null>(null);
+  const [showScrollDown, setShowScrollDown] = useState(false);
 
   const mainRef = useRef<HTMLElement | null>(null);
   const prevScrollHeightRef = useRef<number | null>(null);
   const prevFirstIdRef = useRef<string | undefined>(undefined);
+
+  const scrollToLatest = () => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  };
 
   useLayoutEffect(() => {
     const el = mainRef.current;
@@ -289,7 +294,10 @@ export function MessageList({
 
   const handleMainScroll = () => {
     const el = mainRef.current;
-    if (!el || !hasMoreMessages || loadingOlder || !onLoadOlderMessages) return;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    setShowScrollDown(distanceFromBottom > 140);
+    if (!hasMoreMessages || loadingOlder || !onLoadOlderMessages) return;
     if (el.scrollTop <= 60) {
       prevScrollHeightRef.current = el.scrollHeight;
       onLoadOlderMessages();
@@ -758,6 +766,19 @@ export function MessageList({
 
         <div ref={messagesEndRef} />
       </div>
+
+      {/* WhatsApp-style floating scroll-to-bottom arrow when reading older chat history */}
+      {showScrollDown && (
+        <button
+          type="button"
+          onClick={scrollToLatest}
+          aria-label="Scroll to latest message"
+          title="Jump to latest chat"
+          className="fixed bottom-24 right-4 z-30 w-10 h-10 rounded-full bg-[#202c33]/95 hover:bg-[#2a3942] border border-white/15 text-emerald-400 shadow-2xl flex items-center justify-center backdrop-blur-md transition-all active:scale-95"
+        >
+          <ChevronDown className="w-5 h-5" />
+        </button>
+      )}
     </main>
   );
 }

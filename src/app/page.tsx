@@ -6,6 +6,7 @@ import { ChatHeader, PersonaInfo } from "@/components/chat/ChatHeader";
 import { MessageList, MessageItem } from "@/components/chat/MessageList";
 import { LockoutBanner } from "@/components/chat/LockoutBanner";
 import { QuotaBanner } from "@/components/chat/QuotaBanner";
+import { LiveCallModal } from "@/components/chat/LiveCallModal";
 import { ChatInput, PendingAttachment } from "@/components/chat/ChatInput";
 import { CHAT_THEMES, ChatThemeId } from "@/components/chat/themes";
 import { AI_AVATARS, AiAvatarId } from "@/components/chat/avatars";
@@ -154,6 +155,8 @@ export default function BestieChatPage() {
 
   // PWA Add-to-Home-Screen & Push Notifications state
   const [showInstallModal, setShowInstallModal] = useState(false);
+  const [canAutoInstall, setCanAutoInstall] = useState(false);
+  const [showLiveCall, setShowLiveCall] = useState(false);
   const [isIosDevice, setIsIosDevice] = useState(false);
   const [pushEnabled, setPushEnabled] = useState(false);
   const deferredInstallPromptRef = useRef<any>(null);
@@ -362,8 +365,15 @@ export default function BestieChatPage() {
       const handleBeforeInstall = (ev: Event) => {
         ev.preventDefault();
         deferredInstallPromptRef.current = ev;
+        setCanAutoInstall(true);
+      };
+      const handleAppInstalled = () => {
+        deferredInstallPromptRef.current = null;
+        setCanAutoInstall(false);
+        setShowInstallModal(false);
       };
       window.addEventListener("beforeinstallprompt", handleBeforeInstall);
+      window.addEventListener("appinstalled", handleAppInstalled);
 
       if ("serviceWorker" in navigator) {
         navigator.serviceWorker
@@ -1389,6 +1399,7 @@ export default function BestieChatPage() {
           }}
           onOpenKeyModal={() => setShowKeyModal(true)}
           onNewChat={handleCreateNewConversation}
+          onStartCall={() => setShowLiveCall(true)}
           onOpenConversations={() => {
             setShowConversationsModal(true);
             if (persona?.id) {
@@ -2300,16 +2311,18 @@ export default function BestieChatPage() {
                 <p>1. Tap the <strong className="text-emerald-300">Share</strong> button at the bottom of Safari/Chrome.</p>
                 <p>2. Scroll down and tap <strong className="text-emerald-300">Add to Home Screen</strong>.</p>
               </div>
-            ) : deferredInstallPromptRef.current ? (
+            ) : canAutoInstall && deferredInstallPromptRef.current ? (
               <button
                 type="button"
                 onClick={async () => {
                   const promptEvt = deferredInstallPromptRef.current;
                   deferredInstallPromptRef.current = null;
+                  setCanAutoInstall(false);
                   setShowInstallModal(false);
                   try {
                     localStorage.setItem("bestie_install_dismissed", "1");
                     await promptEvt.prompt();
+                    await promptEvt.userChoice;
                   } catch {}
                 }}
                 className="w-full py-2.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-sm font-bold text-white shadow-lg"
@@ -2339,6 +2352,32 @@ export default function BestieChatPage() {
           </div>
         </div>
       )}
+      <LiveCallModal
+        open={showLiveCall}
+        onClose={() => setShowLiveCall(false)}
+        personaId={persona?.id}
+        personaName={persona?.name || "AI-1"}
+        aiAvatar={aiAvatar}
+        conversationId={activeConversationId}
+        onTurnCompleted={(userText, aiReply) => {
+          const nowIso = new Date().toISOString();
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: `voice-u-${Date.now()}`,
+              role: "user",
+              content: userText,
+              timestamp: nowIso,
+            },
+            {
+              id: `voice-a-${Date.now() + 1}`,
+              role: "assistant",
+              content: aiReply,
+              timestamp: nowIso,
+            },
+          ]);
+        }}
+      />
     </div>
   );
 }

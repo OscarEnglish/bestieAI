@@ -20,6 +20,7 @@ import {
   ImagePlus,
   History,
   Download,
+  Phone,
 } from "lucide-react";
 import { CHAT_THEMES, ChatThemeId } from "./themes";
 import { AI_AVATARS, AiAvatarId } from "./avatars";
@@ -46,6 +47,7 @@ export interface ChatHeaderProps {
   onOpenMemories: () => void;
   onOpenKeyModal: () => void;
   onNewChat?: () => void;
+  onStartCall?: () => void;
   onOpenConversations?: () => void;
   conversationsCount?: number;
   onSimulateRoutine?: () => void;
@@ -81,6 +83,7 @@ export function ChatHeader({
   onOpenMemories,
   onOpenKeyModal,
   onNewChat,
+  onStartCall,
   onOpenConversations,
   conversationsCount = 0,
   onSimulateRoutine,
@@ -244,6 +247,19 @@ export function ChatHeader({
           >
             <Key className="w-3.5 h-3.5 text-amber-400" />
             <span>Set Gemini Key</span>
+          </button>
+        )}
+
+        {/* WhatsApp-positioned Live Call Button */}
+        {onStartCall && (
+          <button
+            type="button"
+            onClick={onStartCall}
+            title="Start Live Voice Call"
+            aria-label="Start Live Voice Call"
+            className="p-2 rounded-full text-emerald-400 hover:text-emerald-300 hover:bg-emerald-500/15 transition-colors"
+          >
+            <Phone className="w-4 h-4" />
           </button>
         )}
 
