@@ -91,6 +91,27 @@ export type TopicFailureCategory =
   | "provider_error"
   | "insufficient_evidence";
 
+export type SourceRejectionGate =
+  | "GENERIC_OR_INVALID_FINAL_URL"
+  | "WIKIPEDIA_SOURCE"
+  | "INSUFFICIENT_SOURCE_RELEVANCE"
+  | "CORE_SUBJECT_MISMATCH"
+  | "PRIMARY_AUTHORITY_REQUIRED"
+  | "OTHER_VERIFICATION_FAILURE";
+
+export interface SourceVerificationDiagnostic {
+  domain: string;
+  title: string;
+  sourceTier: SourceAuthorityTier;
+  provider: VerifiedSource["provider"];
+  extractionSucceeded: boolean;
+  passedVerification: boolean;
+  outcomeBucket: "verified" | "partial_evidence" | "unverified_lead" | "unresolved";
+  rejectionGate: SourceRejectionGate | null;
+  leadReason: string | null;
+  downgradedToPartialEvidence: boolean;
+}
+
 export interface TopicResearchOutcome {
   topic: string;
   query: string;
@@ -104,6 +125,7 @@ export interface TopicResearchOutcome {
   verifiedSources: VerifiedSource[];
   unverifiedLeads: VerifiedSource[];
   unresolvedSources: UnresolvedSourceRecord[];
+  sourceDiagnostics?: SourceVerificationDiagnostic[];
   factSlots?: RequestedFactSlot[];
   unsupportedFactSlots?: string[];
   /** @deprecated Alias for verifiedSources only (never includes unresolvedSources) */
@@ -2424,6 +2446,7 @@ function partitionAndVerifyTopicSources(
   verifiedSources: VerifiedSource[];
   unverifiedLeads: VerifiedSource[];
   unresolvedSources: UnresolvedSourceRecord[];
+  sourceDiagnostics: SourceVerificationDiagnostic[];
   factSlots: RequestedFactSlot[];
   unsupportedFactSlots: string[];
   evidenceNote: string;
@@ -2437,18 +2460,52 @@ function partitionAndVerifyTopicSources(
   const verifiedSources: VerifiedSource[] = [];
   const unverifiedLeads: VerifiedSource[] = [];
   const unresolvedSources: UnresolvedSourceRecord[] = [];
+  const sourceDiagnostics: SourceVerificationDiagnostic[] = [];
   const factSlots = extractRequestedFactSlots(topic);
   const coreSlot = factSlots.find((s) => s.kind === "core_subject")!;
+
+  const recordDiagnostic = (
+    src: VerifiedSource,
+    opts: {
+      passedVerification: boolean;
+      outcomeBucket: SourceVerificationDiagnostic["outcomeBucket"];
+      rejectionGate: SourceRejectionGate | null;
+      leadReason: string | null;
+    }
+  ) => {
+    sourceDiagnostics.push({
+      domain: src.domain || extractDomain(src.url),
+      title: src.title,
+      sourceTier: src.sourceTier || classifySourceTier(src.url, src.provider, src.urlResolved !== false),
+      provider: src.provider,
+      extractionSucceeded:
+        src.provider === "flowda_search"
+          ? src.extractionSucceeded === true
+          : src.contentReadable !== false,
+      passedVerification: opts.passedVerification,
+      outcomeBucket: opts.outcomeBucket,
+      rejectionGate: opts.rejectionGate,
+      leadReason: opts.leadReason,
+      downgradedToPartialEvidence: false,
+    });
+  };
 
   for (const src of resolvedCandidates) {
     // 1. Structural gate: unresolved aggregator URLs NEVER enter verifiedSources or unverifiedLeads
     if (src.urlResolved === false || src.sourceTier === "UNRESOLVED" || isAggregatorWrapperUrl(src.url)) {
+      const reason = "Unresolved aggregator redirect (original publisher URL could not be resolved)";
       unresolvedSources.push({
         title: src.title,
         publisherName: src.publisherName || src.domain || null,
         publishedAt: src.publishedAt || null,
         topicLabel: topic,
-        reason: "Unresolved aggregator redirect (original publisher URL could not be resolved)",
+        reason,
+      });
+      recordDiagnostic(src, {
+        passedVerification: false,
+        outcomeBucket: "unresolved",
+        rejectionGate: "OTHER_VERIFICATION_FAILURE",
+        leadReason: reason,
       });
       continue;
     }
@@ -2456,42 +2513,70 @@ function partitionAndVerifyTopicSources(
     // 2. Structural gate: generic root homepages, login/account portals, stores & translation portals NEVER verify claims
     const portalCheck = isGenericHomepageOrPortalUrl(src.url, src.title, src.snippet);
     if (portalCheck.isGeneric) {
+      const reason = portalCheck.reason || "Generic homepage/portal — not a specific supporting document";
       unverifiedLeads.push({
         ...src,
         topicLabel: topic,
-        leadReason: portalCheck.reason || "Generic homepage/portal — not a specific supporting document",
+        leadReason: reason,
+      });
+      recordDiagnostic(src, {
+        passedVerification: false,
+        outcomeBucket: "unverified_lead",
+        rejectionGate: "GENERIC_OR_INVALID_FINAL_URL",
+        leadReason: reason,
       });
       continue;
     }
 
     // 3. Structural gate: unreadable PDFs cannot verify PDF body contents
     if (src.isPdf && src.contentReadable === false) {
+      const reason = "Official PDF discovered, but full PDF text could not be extracted/inspected server-side";
       unverifiedLeads.push({
         ...src,
         topicLabel: topic,
-        leadReason: "Official PDF discovered, but full PDF text could not be extracted/inspected server-side",
+        leadReason: reason,
+      });
+      recordDiagnostic(src, {
+        passedVerification: false,
+        outcomeBucket: "unverified_lead",
+        rejectionGate: "OTHER_VERIFICATION_FAILURE",
+        leadReason: reason,
       });
       continue;
     }
 
     // 3b. Structural gate: Flowda results whose inline content extraction failed remain unverified leads only
     if (src.provider === "flowda_search" && src.extractionSucceeded === false) {
+      const reason =
+        src.leadReason ||
+        "Flowda search result found, but inline content extraction failed — unverified lead only";
       unverifiedLeads.push({
         ...src,
         topicLabel: topic,
-        leadReason:
-          src.leadReason ||
-          "Flowda search result found, but inline content extraction failed — unverified lead only",
+        leadReason: reason,
+      });
+      recordDiagnostic(src, {
+        passedVerification: false,
+        outcomeBucket: "unverified_lead",
+        rejectionGate: "OTHER_VERIFICATION_FAILURE",
+        leadReason: reason,
       });
       continue;
     }
 
     // 4. Wikipedia is NEVER primary verification
     if (src.provider === "wikipedia_web") {
+      const reason = "Wikipedia (secondary reference only — not primary verification)";
       unverifiedLeads.push({
         ...src,
         topicLabel: topic,
-        leadReason: "Wikipedia (secondary reference only — not primary verification)",
+        leadReason: reason,
+      });
+      recordDiagnostic(src, {
+        passedVerification: false,
+        outcomeBucket: "unverified_lead",
+        rejectionGate: "WIKIPEDIA_SOURCE",
+        leadReason: reason,
       });
       continue;
     }
@@ -2499,10 +2584,17 @@ function partitionAndVerifyTopicSources(
     // 5. Core subject & substantive content check (an official domain alone never proves support)
     const coreCheck = verifyFactSlotAgainstSource(coreSlot, topic, src);
     if (!coreCheck.supported) {
+      const reason = "Retrieved excerpt lacks substantive support for the core requested subject";
       unverifiedLeads.push({
         ...src,
         topicLabel: topic,
-        leadReason: "Retrieved excerpt lacks substantive support for the core requested subject",
+        leadReason: reason,
+      });
+      recordDiagnostic(src, {
+        passedVerification: false,
+        outcomeBucket: "unverified_lead",
+        rejectionGate: "CORE_SUBJECT_MISMATCH",
+        leadReason: reason,
       });
       continue;
     }
@@ -2511,15 +2603,34 @@ function partitionAndVerifyTopicSources(
     if (needsOfficialPrimary) {
       if (src.sourceTier === "PRIMARY") {
         verifiedSources.push({ ...src, topicLabel: topic });
+        recordDiagnostic(src, {
+          passedVerification: true,
+          outcomeBucket: "verified",
+          rejectionGate: null,
+          leadReason: null,
+        });
       } else {
+        const reason = "Secondary source — cannot independently verify official/regulatory/institutional facts";
         unverifiedLeads.push({
           ...src,
           topicLabel: topic,
-          leadReason: "Secondary source — cannot independently verify official/regulatory/institutional facts",
+          leadReason: reason,
+        });
+        recordDiagnostic(src, {
+          passedVerification: false,
+          outcomeBucket: "unverified_lead",
+          rejectionGate: "PRIMARY_AUTHORITY_REQUIRED",
+          leadReason: reason,
         });
       }
     } else {
       verifiedSources.push({ ...src, topicLabel: topic });
+      recordDiagnostic(src, {
+        passedVerification: true,
+        outcomeBucket: "verified",
+        rejectionGate: null,
+        leadReason: null,
+      });
     }
   }
 
@@ -2548,10 +2659,22 @@ function partitionAndVerifyTopicSources(
       verifiedSources,
       unverifiedLeads,
       unresolvedSources,
+      sourceDiagnostics,
       factSlots,
       unsupportedFactSlots: [],
       evidenceNote: `VERIFIED via ${verifiedSources.length} qualifying source(s); all ${factSlots.length} requested fact slot(s) explicitly supported.`,
     };
+  }
+
+  // If qualifying sources passed Gates 1-6 but one or more fact slots remained unsupported,
+  // mark those verified sources as downgraded to partial evidence in diagnostics
+  if (verifiedSources.length > 0 && unsupportedFactSlots.length > 0) {
+    for (const diag of sourceDiagnostics) {
+      if (diag.passedVerification) {
+        diag.downgradedToPartialEvidence = true;
+        diag.outcomeBucket = "partial_evidence";
+      }
+    }
   }
 
   if (verifiedSources.length > 0 || unverifiedLeads.length > 0) {
@@ -2574,6 +2697,7 @@ function partitionAndVerifyTopicSources(
       verifiedSources,
       unverifiedLeads,
       unresolvedSources,
+      sourceDiagnostics,
       factSlots,
       unsupportedFactSlots,
       evidenceNote: `PARTIAL_EVIDENCE (${leadNote}${unresolvedNote}). Unsupported requested facts: ${missingSummary}.`,
@@ -2585,6 +2709,7 @@ function partitionAndVerifyTopicSources(
     verifiedSources: [],
     unverifiedLeads: [],
     unresolvedSources,
+    sourceDiagnostics,
     factSlots,
     unsupportedFactSlots,
     evidenceNote:
@@ -2788,6 +2913,7 @@ async function researchSingleTopic(topicItem: {
       verifiedSources: [],
       unverifiedLeads: [],
       unresolvedSources: [],
+      sourceDiagnostics: finalPartitioned.sourceDiagnostics,
       factSlots: finalPartitioned.factSlots,
       unsupportedFactSlots: finalPartitioned.unsupportedFactSlots,
       sources: [],
@@ -2809,6 +2935,7 @@ async function researchSingleTopic(topicItem: {
     verifiedSources: finalPartitioned.verifiedSources,
     unverifiedLeads: finalPartitioned.unverifiedLeads,
     unresolvedSources: finalPartitioned.unresolvedSources,
+    sourceDiagnostics: finalPartitioned.sourceDiagnostics,
     factSlots: finalPartitioned.factSlots,
     unsupportedFactSlots: finalPartitioned.unsupportedFactSlots,
     sources: finalPartitioned.verifiedSources,
@@ -2938,6 +3065,7 @@ export async function performLiveWebResearch(params: {
             leads: t.unverifiedLeads.length,
             unresolved: t.unresolvedSources.length,
             unresolvedFacts: t.unsupportedFactSlots?.length || 0,
+            sources: t.sourceDiagnostics || [],
           })),
         })
       );
@@ -2983,6 +3111,7 @@ export async function performLiveWebResearch(params: {
           leads: t.unverifiedLeads.length,
           unresolved: t.unresolvedSources.length,
           unresolvedFacts: t.unsupportedFactSlots?.length || 0,
+          sources: t.sourceDiagnostics || [],
         })),
       })
     );
