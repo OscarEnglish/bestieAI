@@ -16,6 +16,8 @@ export interface LiveCallModalProps {
   conversationId?: string | null;
   userName?: string | null;
   initialReason?: string | null;
+  callDirection?: "incoming" | "outgoing";
+  onCallEnded?: (info: { direction: "incoming" | "outgoing"; durationSec: number }) => void;
   onTurnCompleted?: (userText: string, aiReply: string) => void;
 }
 
@@ -79,6 +81,8 @@ export function LiveCallModal({
   conversationId,
   userName,
   initialReason,
+  callDirection = "outgoing",
+  onCallEnded,
   onTurnCompleted,
 }: LiveCallModalProps) {
   const [callState, setCallState] = useState<CallState>("connecting");
@@ -89,6 +93,8 @@ export function LiveCallModal({
   const [selectedVoice, setSelectedVoice] = useState<string>(DEFAULT_TTS_VOICE);
   const [voiceSource, setVoiceSource] = useState<"edge" | "browser" | null>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
+  const elapsedSecRef = useRef(0);
+  const callEndedReportedRef = useRef(false);
   const [micLevel, setMicLevel] = useState(0.06);
   const [liveCaption, setLiveCaption] = useState<string>("");
   const [aiCaption, setAiCaption] = useState<string>("");
@@ -237,6 +243,10 @@ export function LiveCallModal({
           recorderRef.current?.stop();
           recorderRef.current = null;
           stopSpeaking();
+          if (!callEndedReportedRef.current) {
+            callEndedReportedRef.current = true;
+            onCallEnded?.({ direction: callDirection, durationSec: elapsedSecRef.current });
+          }
           onClose();
           return;
         }
@@ -434,6 +444,8 @@ export function LiveCallModal({
     }
 
     setElapsedSec(0);
+    elapsedSecRef.current = 0;
+    callEndedReportedRef.current = false;
     setMuted(false);
     mutedRef.current = false;
     setSpeakerOn(true);
@@ -473,7 +485,10 @@ export function LiveCallModal({
         setLiveCaption("Microphone permission is needed for voice calls.");
       });
 
-    const clock = setInterval(() => setElapsedSec((s) => s + 1), 1000);
+    const clock = setInterval(() => {
+      elapsedSecRef.current += 1;
+      setElapsedSec(elapsedSecRef.current);
+    }, 1000);
 
     return () => {
       cancelled = true;
@@ -550,6 +565,10 @@ export function LiveCallModal({
     recorderRef.current?.stop();
     recorderRef.current = null;
     stopSpeaking();
+    if (!callEndedReportedRef.current) {
+      callEndedReportedRef.current = true;
+      onCallEnded?.({ direction: callDirection, durationSec: elapsedSecRef.current });
+    }
     onClose();
   };
 

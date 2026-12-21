@@ -165,6 +165,7 @@ export default function BestieChatPage() {
   const [showInstallModal, setShowInstallModal] = useState(false);
   const [canAutoInstall, setCanAutoInstall] = useState(false);
   const [showLiveCall, setShowLiveCall] = useState(false);
+  const [liveCallDirection, setLiveCallDirection] = useState<"incoming" | "outgoing">("outgoing");
   const [liveCallReason, setLiveCallReason] = useState<string | null>(null);
   const [incomingCall, setIncomingCall] = useState<ScheduledCallPlan | null>(null);
   const [scheduledCall, setScheduledCall] = useState<ScheduledCallPlan | null>(null);
@@ -1411,9 +1412,40 @@ export default function BestieChatPage() {
     }
   }, [messages]);
 
-  const handleDeclineIncomingCall = async () => {
+  const logCallEvent = async (
+    direction: "incoming" | "outgoing",
+    status: "answered" | "declined" | "missed",
+    durationSec: number
+  ) => {
+    const payload = { direction, status, durationSec: Math.max(0, Math.round(durationSec)) };
+    const content = `[[CALL_LOG:${JSON.stringify(payload)}]]`;
+    const optimisticId = `calllog-${Date.now()}`;
+    setMessages((prev) => [
+      ...prev,
+      {
+        id: optimisticId,
+        role: direction === "outgoing" ? "user" : "assistant",
+        content,
+        timestamp: new Date().toISOString(),
+      },
+    ]);
+    try {
+      await fetch("/api/voice-call-log", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...payload,
+          personaId: persona?.id,
+          conversationId: activeConversationId,
+        }),
+      });
+    } catch {}
+  };
+
+  const handleDeclineIncomingCall = async (outcome: "declined" | "missed" = "declined") => {
     const reason = incomingCall?.reason || "call";
     setIncomingCall(null);
+    await logCallEvent("incoming", outcome, 0);
     try {
       const res = await fetch("/api/voice-decline", {
         method: "POST",
@@ -1421,7 +1453,7 @@ export default function BestieChatPage() {
         body: JSON.stringify({
           personaId: persona?.id,
           conversationId: activeConversationId,
-          reason,
+          reason: outcome === "missed" ? `${reason} (no answer / timed out)` : reason,
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -1491,7 +1523,11 @@ export default function BestieChatPage() {
           }}
           onOpenKeyModal={() => setShowKeyModal(true)}
           onNewChat={handleCreateNewConversation}
-          onStartCall={() => setShowLiveCall(true)}
+          onStartCall={() => {
+            setLiveCallDirection("outgoing");
+            setLiveCallReason(null);
+            setShowLiveCall(true);
+          }}
           onOpenConversations={() => {
             setShowConversationsModal(true);
             if (persona?.id) {
@@ -2453,6 +2489,7 @@ export default function BestieChatPage() {
         onAccept={() => {
           const reason = incomingCall?.reason || "Scheduled call";
           setIncomingCall(null);
+          setLiveCallDirection("incoming");
           setLiveCallReason(reason);
           setShowLiveCall(true);
         }}
@@ -2471,6 +2508,10 @@ export default function BestieChatPage() {
         conversationId={activeConversationId}
         userName={userNickname}
         initialReason={liveCallReason}
+        callDirection={liveCallDirection}
+        onCallEnded={({ direction, durationSec }) => {
+          void logCallEvent(direction, "answered", durationSec);
+        }}
         onTurnCompleted={(userText, aiReply) => {
           const nowIso = new Date().toISOString();
           setMessages((prev) => [

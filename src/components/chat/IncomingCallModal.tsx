@@ -10,7 +10,7 @@ export interface IncomingCallModalProps {
   aiAvatar: AiAvatarId;
   reason?: string | null;
   onAccept: () => void;
-  onDecline: () => void;
+  onDecline: (outcome: "declined" | "missed") => void;
 }
 
 /**
@@ -60,7 +60,7 @@ export function IncomingCallModal({
     playRingBurst();
     ringTimerRef.current = setInterval(playRingBurst, 2200);
     missTimerRef.current = setTimeout(() => {
-      onDecline();
+      onDecline("missed");
     }, 28000);
 
     return () => {
@@ -100,7 +100,7 @@ export function IncomingCallModal({
         <div className="flex flex-col items-center gap-2">
           <button
             type="button"
-            onClick={onDecline}
+            onClick={() => onDecline("declined")}
             className="w-16 h-16 rounded-full bg-red-600 hover:bg-red-500 text-white flex items-center justify-center shadow-2xl shadow-red-950/60 transition-transform active:scale-95"
             aria-label="Decline call"
           >

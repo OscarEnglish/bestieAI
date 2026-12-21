@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState, useRef, useLayoutEffect } from "react";
-import { Bot, Reply, Sparkles, History, ThumbsUp, ThumbsDown, SmilePlus, Pencil, Check, X, Loader2, FileText, Film, Trash2, ChevronDown, Copy } from "lucide-react";
+import { Bot, Reply, Sparkles, History, ThumbsUp, ThumbsDown, SmilePlus, Pencil, Check, X, Loader2, FileText, Film, Trash2, ChevronDown, Copy, PhoneIncoming, PhoneOutgoing, PhoneMissed, PhoneOff } from "lucide-react";
 import { CHAT_THEMES, ChatThemeId } from "./themes";
 import { AI_AVATARS, AiAvatarId } from "./avatars";
 
@@ -625,6 +625,81 @@ export function MessageList({
           messages.map((msg, index) => {
             const isUser = msg.role === "user";
             const isHighlighted = highlightedMessageId === msg.id;
+
+            // WhatsApp-style Voice Call Log Card (answered with duration, declined, or missed)
+            if (typeof msg.content === "string" && msg.content.startsWith("[[CALL_LOG:") && msg.content.endsWith("]]")) {
+              let callData: { direction?: string; status?: string; durationSec?: number } = {};
+              try {
+                callData = JSON.parse(msg.content.slice("[[CALL_LOG:".length, -2));
+              } catch {}
+              const direction = callData.direction === "outgoing" ? "outgoing" : "incoming";
+              const status =
+                callData.status === "declined" || callData.status === "missed" ? callData.status : "answered";
+              const dur = Math.max(0, Math.round(Number(callData.durationSec) || 0));
+              const durText =
+                dur >= 60
+                  ? `${Math.floor(dur / 60)} min${dur % 60 > 0 ? ` ${dur % 60} sec` : ""}`
+                  : `${Math.max(1, dur)} sec`;
+
+              const isMissedOrDeclined = status === "missed" || status === "declined";
+              const title =
+                status === "missed"
+                  ? "Missed voice call"
+                  : status === "declined"
+                  ? "Voice call • Declined"
+                  : direction === "outgoing"
+                  ? "Outgoing voice call"
+                  : "Incoming voice call";
+              const subtitle =
+                status === "missed"
+                  ? `${personaName} called • No answer`
+                  : status === "declined"
+                  ? `${personaName} called • You declined`
+                  : durText;
+
+              return (
+                <div
+                  key={msg.id || `call-${index}`}
+                  className={`flex ${direction === "outgoing" ? "justify-end" : "justify-start"} my-1`}
+                >
+                  <div
+                    className={`inline-flex items-center gap-3 px-3.5 py-2.5 rounded-2xl border backdrop-blur-md shadow-sm max-w-[82%] ${
+                      isMissedOrDeclined
+                        ? "bg-red-950/35 border-red-500/30"
+                        : direction === "outgoing"
+                        ? "bg-emerald-950/45 border-emerald-500/30"
+                        : "bg-white/5 border-white/15"
+                    }`}
+                  >
+                    <div
+                      className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 ${
+                        isMissedOrDeclined
+                          ? "bg-red-500/20 text-red-400"
+                          : "bg-emerald-500/20 text-emerald-400"
+                      }`}
+                    >
+                      {status === "missed" ? (
+                        <PhoneMissed className="w-4 h-4" />
+                      ) : status === "declined" ? (
+                        <PhoneOff className="w-4 h-4" />
+                      ) : direction === "outgoing" ? (
+                        <PhoneOutgoing className="w-4 h-4" />
+                      ) : (
+                        <PhoneIncoming className="w-4 h-4" />
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <p className={`text-xs font-semibold ${isMissedOrDeclined ? "text-red-200" : "text-zinc-100"}`}>
+                        {title}
+                      </p>
+                      <p className="text-[11px] text-zinc-400">
+                        {subtitle} • {formatTime(msg.timestamp)}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              );
+            }
 
             if (isUser) {
               const rowKey = msg.id || `user-${index}`;
