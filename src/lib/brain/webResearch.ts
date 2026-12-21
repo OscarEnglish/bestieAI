@@ -489,6 +489,9 @@ const GENERIC_NON_ANCHOR_TERMS = new Set([
   "repo", "salary", "salaries", "wage", "wages", "minimum", "maximum", "average", "median",
   "compare", "difference", "between", "explain", "summary", "overview", "details", "status",
   "find", "search", "check", "tell", "give", "show", "get", "know", "need", "want",
+  "decision", "decisions", "record", "records", "statement", "statements", "minutes",
+  "communique", "communiqué", "briefing", "document", "documents",
+  "source", "sources", "citation", "citations", "according", "cite",
 ]);
 
 // Recognized institutional, regulatory, sports, and organizational acronyms (2-5 chars).
@@ -707,9 +710,15 @@ export function extractRelevanceAnchors(text: string): {
 const ANAPHORIC_FOLLOWUP_REGEX =
   /\b(when was it|when did it|when does it|what changed|how does that|how did that|how does it|how did it|what is its|what are its|is it still|did it|was it|does it|what about it|take effect|takes effect|took effect|effective date|last changed|last updated)\b/i;
 
+const CITATION_OR_FORMATTING_DIRECTIVE_REGEX =
+  /^(?:please\s+|and\s+)?(?:cite|include|provide|give|show|list|attach|add|use|only\s+use|return|output|format)\b(?!.*\bopen[- ]source\b)[^?]{0,100}\b(?:source|sources|citation|citations|link|links|reference|references|url|urls)\b/i;
+
 function isDependentFollowUpClause(clause: string): boolean {
   const clean = clause.trim();
   if (!clean) return true;
+  if (!clean.endsWith("?") && CITATION_OR_FORMATTING_DIRECTIVE_REGEX.test(clean)) {
+    return true;
+  }
   if (ANAPHORIC_FOLLOWUP_REGEX.test(clean)) {
     const { strongAnchors } = extractRelevanceAnchors(clean);
     // If the clause has anaphoric/dependent phrasing and introduces no new concrete entity anchor, it's dependent
@@ -837,10 +846,16 @@ export function decomposeResearchTopics(params: {
       const firstTerms = new Set(extractSalientTerms(coordinatedClauses[0]));
       const secondTerms = extractSalientTerms(coordinatedClauses[1]);
       const overlap = secondTerms.filter((t) => firstTerms.has(t)).length;
-      const firstAnchors = extractRelevanceAnchors(coordinatedClauses[0]).strongAnchors;
-      const secondAnchors = extractRelevanceAnchors(coordinatedClauses[1]).strongAnchors;
+      const firstGroups = extractRelevanceAnchors(coordinatedClauses[0]).anchorGroups;
+      const firstGroupKeys = new Set(firstGroups.map((g) => g[0]));
+      // Strip trailing citation/formatting directive sentences so they cannot masquerade as a new subject anchor
+      const secondClauseSubjectOnly = coordinatedClauses[1]
+        .split(/(?<=[.!?])\s+/)
+        .filter((s) => !(!s.trim().endsWith("?") && CITATION_OR_FORMATTING_DIRECTIVE_REGEX.test(s.trim())))
+        .join(" ");
+      const secondGroups = extractRelevanceAnchors(secondClauseSubjectOnly).anchorGroups;
       const hasDistinctAnchor =
-        secondAnchors.length > 0 && secondAnchors.some((a) => !firstAnchors.includes(a));
+        secondGroups.length > 0 && secondGroups.some((g) => !firstGroupKeys.has(g[0]));
       if (overlap <= 1 && hasDistinctAnchor) {
         return coordinatedClauses.slice(0, 4).map((item) => ({
           topic: item.slice(0, 200),
@@ -947,7 +962,7 @@ export function buildContextualSearchQuery(params: {
   const isVagueFollowUp = !hasExplicitSubject && clean.length < 80 && hasAnaphoricReference;
 
   if (!isVagueFollowUp) {
-    return (stripped || clean).slice(0, 160);
+    return (stripped || clean).slice(0, 220);
   }
 
   // Resolve genuinely ambiguous follow-up prioritizing the MOST RECENT user turn with identifiable anchors
@@ -992,37 +1007,42 @@ export function buildContextualSearchQuery(params: {
 const CONVERSATIONAL_PREAMBLE_WORDS = new Set([
   "way", "before", "forget", "quick", "random", "question", "asking", "wondering",
   "curious", "btw", "anyway", "actually", "honestly", "basically", "literally",
+  "according", "cite", "source", "sources", "records", "record", "official",
 ]);
 
 /**
  * Builds the concise search query sent to search providers without ever displacing
  * explicit current-message entities, countries, institutions, acronyms, or temporal qualifiers.
  */
-export function buildConciseSearchQuery(query: string, maxTerms = 8): string {
+export function buildConciseSearchQuery(query: string, maxTerms = 11): string {
   const terms = extractSalientTerms(query, { keepTemporal: true });
   if (terms.length <= maxTerms) {
     return terms.join(" ") || query;
   }
-  // Preserve strong entity/subject anchors first, then acronyms/temporal/subject terms,
-  // pushing conversational preamble words ("way", "before", "forget", "quick", "random") to the end.
+  // Preserve strong entity/subject anchors first, then acronyms and temporal qualifiers,
+  // then core subject terms, pushing conversational preamble/citation words to the end.
   const { strongAnchors } = extractRelevanceAnchors(query);
   const anchorSet = new Set(strongAnchors);
   const uppercaseAcronyms = new Set(
     (query.match(/\b[A-Z]{2,6}\b/g) || []).map((a) => a.toLowerCase())
   );
+  const isTemporal = (t: string) => TEMPORAL_QUERY_TERMS.has(t);
   const prioritized = [
     ...terms.filter((t) => anchorSet.has(t)),
     ...terms.filter((t) => !anchorSet.has(t) && uppercaseAcronyms.has(t)),
+    ...terms.filter((t) => !anchorSet.has(t) && !uppercaseAcronyms.has(t) && isTemporal(t)),
     ...terms.filter(
       (t) =>
         !anchorSet.has(t) &&
         !uppercaseAcronyms.has(t) &&
+        !isTemporal(t) &&
         !CONVERSATIONAL_PREAMBLE_WORDS.has(t)
     ),
     ...terms.filter(
       (t) =>
         !anchorSet.has(t) &&
         !uppercaseAcronyms.has(t) &&
+        !isTemporal(t) &&
         CONVERSATIONAL_PREAMBLE_WORDS.has(t)
     ),
   ];
@@ -1799,10 +1819,19 @@ function matchesSingleVariant(haystack: string, host: string, variant: string): 
   return new RegExp(`\\b${escaped}\\b`, "i").test(haystack);
 }
 
+const CONFLICTING_CBN_EXPANSIONS_REGEX =
+  /\b(christian broadcasting network|christian broadcasting|700 club|pat robertson|cannabinol|cubic boron nitride)\b/i;
+
+const CBN_FINANCIAL_CONTEXT_REGEX =
+  /\b(central bank|monetary|mpr|mpc|interest rate|policy rate|rate reset|inflation|naira|nigeria|nigerian|economy|economic|financial|banking|governor|communique|communiqu[eé]|easing|tightening|bps|basis points)\b/i;
+
 /**
  * Matches a source against grouped entity anchors:
- * - Within the same entity group (e.g., Nigeria / Nigerian / CBN / Central Bank of Nigeria), OR matching applies.
+ * - Within the same entity group (e.g., Nigeria / Nigerian / .ng), OR matching applies.
  * - Across distinct entity groups (e.g., distinct country/company/person), ALL groups must match (AND).
+ * - When a query explicitly establishes CBN = Central Bank of Nigeria (both Nigeria and CBN groups present),
+ *   a relevant financial article matching "CBN" without repeating "Nigeria" satisfies the Nigeria context,
+ *   while conflicting meanings (e.g., Christian Broadcasting Network) remain rejected.
  */
 function matchesRelevanceAnchor(
   haystack: string,
@@ -1810,9 +1839,47 @@ function matchesRelevanceAnchor(
   anchorGroups: string[][]
 ): boolean {
   if (anchorGroups.length === 0) return true;
-  return anchorGroups.every((group) =>
-    group.some((variant) => matchesSingleVariant(haystack, host, variant))
+
+  const hasNigeriaGroup = anchorGroups.some(
+    (g) => g.includes("nigeria") && g.includes("nigerian")
   );
+  const hasCbnGroup = anchorGroups.some(
+    (g) => g.includes("cbn") && g.includes("central bank of nigeria")
+  );
+
+  return anchorGroups.every((group) => {
+    const isCbnGroup = group.includes("cbn") && group.includes("central bank of nigeria");
+    const isNigeriaGroup = group.includes("nigeria") && group.includes("nigerian");
+
+    if (isCbnGroup) {
+      const explicitNigeriaCbn =
+        matchesSingleVariant(haystack, host, "central bank of nigeria") ||
+        matchesSingleVariant(haystack, host, "cbn.gov.ng");
+      if (explicitNigeriaCbn) return true;
+      if (CONFLICTING_CBN_EXPANSIONS_REGEX.test(haystack) || host === "cbn.com" || host === "www.cbn.com") {
+        return false;
+      }
+      return matchesSingleVariant(haystack, host, "cbn");
+    }
+
+    if (group.some((variant) => matchesSingleVariant(haystack, host, variant))) {
+      return true;
+    }
+
+    if (isNigeriaGroup && hasNigeriaGroup && hasCbnGroup) {
+      const cbnMatched =
+        matchesSingleVariant(haystack, host, "cbn.gov.ng") ||
+        matchesSingleVariant(haystack, host, "central bank of nigeria") ||
+        (matchesSingleVariant(haystack, host, "cbn") &&
+          !CONFLICTING_CBN_EXPANSIONS_REGEX.test(haystack) &&
+          host !== "cbn.com" &&
+          host !== "www.cbn.com" &&
+          CBN_FINANCIAL_CONTEXT_REGEX.test(haystack));
+      if (cbnMatched) return true;
+    }
+
+    return false;
+  });
 }
 
 function sanitizeUrlWithoutQueryOrFragment(rawUrl: string): string {
@@ -3399,7 +3466,7 @@ async function researchSingleTopic(topicItem: {
   // Stage 2A (Search-First): Concise query -> ONE Flowda Search request per topic (`extract_content: false`, max 3 results, 7s timeout)
   // Plus direct official Gemini docs when the topic is a Gemini API docs query.
   const conciseTerms = extractSalientTerms(query);
-  const conciseQuery = buildConciseSearchQuery(query, 8);
+  const conciseQuery = buildConciseSearchQuery(query, 11);
   const flowdaQuery = geminiApiDocsQuery ? `site:ai.google.dev ${conciseQuery}` : conciseQuery;
   const officialDocQuery =
     needsOfficialPrimary && conciseTerms.length <= 5 && !/\b(official|release|act|communiqu|policy)\b/i.test(conciseQuery)

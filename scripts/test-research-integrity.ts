@@ -530,6 +530,86 @@ runTest("Group Split 5 — Legitimate Nigeria CBN/MPC Reuters report and Gemini 
   assert.equal(geminiScored.length, 1, "Official Gemini API pricing docs must pass");
 });
 
+// MPR Production Regression 1: Exact MPR question + citation directive stays 1 topic and preserves key search terms
+runTest("MPR Regression 1 — Citation directives stay attached and concise query preserves key concepts", () => {
+  const exactMsg =
+    "According to the Central Bank of Nigeria's official Monetary Policy Decisions records, what is the latest Monetary Policy Rate (MPR), and what was the date of the decision? Cite the official CBN source.";
+  const topics = decomposeResearchTopics({ message: exactMsg });
+  assert.equal(topics.length, 1, `Expected 1 topic, got ${topics.length}: ${JSON.stringify(topics)}`);
+  assert.match(topics[0].topic, /Cite the official CBN source/i);
+
+  const concise = buildConciseSearchQuery(topics[0].query);
+  const lowerConcise = concise.toLowerCase();
+  for (const required of ["nigeria", "cbn", "central", "bank", "monetary", "policy", "mpr", "rate", "latest", "date"]) {
+    assert.match(lowerConcise, new RegExp(`\\b${required}\\b`), `Expected '${required}' in concise query: "${concise}"`);
+  }
+  for (const noise of ["according", "cite", "source", "records"]) {
+    assert.doesNotMatch(lowerConcise, new RegExp(`\\b${noise}\\b`), `Did not expect '${noise}' in concise query: "${concise}"`);
+  }
+
+  // Other citation/formatting directives also remain attached
+  for (const directive of ["Include your sources.", "Provide links and references."]) {
+    const t = decomposeResearchTopics({
+      message: `What is Nigeria's latest Monetary Policy Rate (MPR)? ${directive}`,
+    });
+    assert.equal(t.length, 1, `Expected directive "${directive}" not to split into a second topic`);
+  }
+});
+
+// MPR Production Regression 2: "Monetary Policy Decisions" does not create a 'decisions' entity anchor
+runTest("MPR Regression 2 — 'Monetary Policy Decisions' does not create a 'decisions' anchor group", () => {
+  const exactMsg =
+    "According to the Central Bank of Nigeria's official Monetary Policy Decisions records, what is the latest Monetary Policy Rate (MPR), and what was the date of the decision? Cite the official CBN source.";
+  const { strongAnchors, anchorGroups } = extractRelevanceAnchors(exactMsg);
+  assert.equal(strongAnchors.includes("decisions"), false, `'decisions' must not be an anchor: ${JSON.stringify(strongAnchors)}`);
+  assert.equal(strongAnchors.includes("records"), false, `'records' must not be an anchor: ${JSON.stringify(strongAnchors)}`);
+  assert.equal(
+    anchorGroups.some((g) => g.includes("decisions")),
+    false,
+    `anchorGroups must not include 'decisions': ${JSON.stringify(anchorGroups)}`
+  );
+});
+
+// MPR Production Regression 3: "The CBN's rate reset" passes Nigerian CBN context while "Christian Broadcasting Network" is rejected
+runTest("MPR Regression 3 — CBN financial headline passes without repeating 'Nigeria', while Christian Broadcasting Network is rejected", () => {
+  const topic =
+    "According to the Central Bank of Nigeria's official Monetary Policy Decisions records, what is the latest Monetary Policy Rate (MPR), and what was the date of the decision? Cite the official CBN source.";
+  const query = "nigeria cbn mpr latest central bank monetary policy decisions rate date";
+  const candidates: VerifiedSource[] = [
+    {
+      title: "The CBN's rate reset: easing with discipline",
+      url: "https://nairametrics.com/2026/03/25/the-cbns-rate-reset-easing-with-discipline/",
+      domain: "nairametrics.com",
+      snippet: "The CBN Monetary Policy Committee eased the policy rate while maintaining anti-inflation discipline.",
+      provider: "flowda_search",
+      urlResolved: true,
+      sourceTier: "SECONDARY",
+    },
+    {
+      title: "Christian Broadcasting Network - Wikipedia",
+      url: "https://en.wikipedia.org/wiki/Christian_Broadcasting_Network",
+      domain: "en.wikipedia.org",
+      snippet: "The Christian Broadcasting Network (CBN) is an American conservative Christian television network.",
+      provider: "flowda_search",
+      urlResolved: true,
+      sourceTier: "SECONDARY",
+    },
+    {
+      title: "CBN News: 700 Club policy rate commentary",
+      url: "https://www.cbn.com/cbnnews/us/2026/03/policy-rate-update",
+      domain: "cbn.com",
+      snippet: "Christian Broadcasting Network reports on latest rate decisions.",
+      provider: "flowda_search",
+      urlResolved: true,
+      sourceTier: "SECONDARY",
+    },
+  ];
+  const scored = scoreAndFilterSources(candidates, topic, query);
+  assert.equal(scored.some((s) => s.domain === "nairametrics.com"), true, "Nairametrics CBN article should pass");
+  assert.equal(scored.some((s) => s.domain === "en.wikipedia.org"), false, "Christian Broadcasting Network Wikipedia must be rejected");
+  assert.equal(scored.some((s) => s.domain === "cbn.com"), false, "Christian Broadcasting Network (cbn.com) must be rejected");
+});
+
 const failed = results.filter((r) => !r.passed);
 console.log(`\nSummary: ${results.length - failed.length}/${results.length} passed.`);
 if (failed.length > 0) {
