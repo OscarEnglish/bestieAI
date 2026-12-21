@@ -99,6 +99,29 @@ export type SourceRejectionGate =
   | "PRIMARY_AUTHORITY_REQUIRED"
   | "OTHER_VERIFICATION_FAILURE";
 
+export type PreExtractionRejectionReason =
+  | "DUPLICATE_URL"
+  | "AGGREGATOR_WRAPPER"
+  | "GENERIC_HOMEPAGE_OR_PORTAL"
+  | "ENTITY_ANCHOR_MISMATCH"
+  | "OFF_TOPIC_NOISE"
+  | "GEMINI_DEV_FILTER"
+  | "LOW_BODY_HITS"
+  | "LOW_SCORE"
+  | "RANKED_OUT_MAX_EXTRACT";
+
+export interface PreExtractionCandidateDecision {
+  position: number;
+  title: string;
+  domain: string;
+  url: string;
+  sourceTier: SourceAuthorityTier;
+  selected: boolean;
+  rejectionReason: PreExtractionRejectionReason | null;
+  bodyHits: number | null;
+  score: number | null;
+}
+
 export interface SourceVerificationDiagnostic {
   domain: string;
   title: string;
@@ -1792,17 +1815,63 @@ function matchesRelevanceAnchor(
   );
 }
 
+function sanitizeUrlWithoutQueryOrFragment(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    return `${parsed.origin}${parsed.pathname}`;
+  } catch {
+    return rawUrl.split(/[?#]/)[0] || rawUrl;
+  }
+}
+
 export function selectFlowdaCandidatesForExtraction(
   searchCandidates: VerifiedSource[],
   topic: string,
   query: string
-): { selected: VerifiedSource[]; unselectedLeads: VerifiedSource[] } {
+): {
+  selected: VerifiedSource[];
+  unselectedLeads: VerifiedSource[];
+  candidateDecisions: PreExtractionCandidateDecision[];
+} {
   const { anchorGroups } = extractRelevanceAnchors(`${topic} ${query}`);
+  const decisionsByIdx = new Map<number, PreExtractionCandidateDecision>();
+  const initDecision = (
+    c: VerifiedSource,
+    idx: number,
+    overrides: Partial<PreExtractionCandidateDecision>
+  ): PreExtractionCandidateDecision => ({
+    position: c.resultPosition ?? idx + 1,
+    title: sanitizeUntrustedWebText(c.title, 120),
+    domain: c.domain || extractDomain(c.url),
+    url: sanitizeUrlWithoutQueryOrFragment(c.url),
+    sourceTier:
+      c.sourceTier ||
+      classifySourceTier(c.url, c.provider, c.urlResolved ?? !isAggregatorWrapperUrl(c.url)),
+    selected: false,
+    rejectionReason: null,
+    bodyHits: null,
+    score: null,
+    ...overrides,
+  });
+
+  // Track original candidate index by reference AND by normalized URL (since scoreAndFilterSources returns new object spreads)
+  const candidateIndexMap = new WeakMap<VerifiedSource, number>();
+  const normUrlIndexMap = new Map<string, number>();
+  searchCandidates.forEach((c, idx) => {
+    candidateIndexMap.set(c, idx);
+    const norm = c.url.replace(/\/+$/, "").toLowerCase();
+    if (!normUrlIndexMap.has(norm)) normUrlIndexMap.set(norm, idx);
+  });
+
   const deduped: VerifiedSource[] = [];
   const seen = new Set<string>();
-  for (const c of searchCandidates) {
+  for (let i = 0; i < searchCandidates.length; i++) {
+    const c = searchCandidates[i];
     const norm = c.url.replace(/\/+$/, "").toLowerCase();
-    if (seen.has(norm)) continue;
+    if (seen.has(norm)) {
+      decisionsByIdx.set(i, initDecision(c, i, { rejectionReason: "DUPLICATE_URL" }));
+      continue;
+    }
     seen.add(norm);
     deduped.push(c);
   }
@@ -1811,6 +1880,7 @@ export function selectFlowdaCandidatesForExtraction(
   const eligible: VerifiedSource[] = [];
   const rejectedOnTopic: VerifiedSource[] = [];
   for (const c of deduped) {
+    const origIdx = candidateIndexMap.get(c) ?? 0;
     const haystack = `${c.title} ${c.snippet} ${c.url}`.toLowerCase();
     const host = extractDomain(c.url);
     const passesAnchor =
@@ -1818,6 +1888,7 @@ export function selectFlowdaCandidatesForExtraction(
 
     if (isAggregatorWrapperUrl(c.url)) {
       if (passesAnchor) rejectedOnTopic.push(c);
+      decisionsByIdx.set(origIdx, initDecision(c, origIdx, { rejectionReason: "AGGREGATOR_WRAPPER" }));
       continue;
     }
     const portalCheck = isGenericHomepageOrPortalUrl(c.url, c.title, c.snippet);
@@ -1828,13 +1899,40 @@ export function selectFlowdaCandidatesForExtraction(
           leadReason: portalCheck.reason || "Generic homepage/portal — skipped for extraction",
         });
       }
+      decisionsByIdx.set(
+        origIdx,
+        initDecision(c, origIdx, { rejectionReason: "GENERIC_HOMEPAGE_OR_PORTAL" })
+      );
       continue;
     }
     eligible.push(c);
   }
 
   // Apply existing relevance & authority scoring (drops off-entity & off-topic sources completely)
-  const scored = scoreAndFilterSources(eligible, topic, query);
+  const scored = scoreAndFilterSources(eligible, topic, query, (info) => {
+    const origIdx = candidateIndexMap.get(info.source);
+    if (origIdx === undefined) return;
+    if (!info.accepted && info.rejectionReason) {
+      decisionsByIdx.set(
+        origIdx,
+        initDecision(info.source, origIdx, {
+          sourceTier: info.sourceTier,
+          rejectionReason: info.rejectionReason,
+          bodyHits: info.bodyHits,
+          score: info.score,
+        })
+      );
+    } else if (info.accepted) {
+      decisionsByIdx.set(
+        origIdx,
+        initDecision(info.source, origIdx, {
+          sourceTier: info.sourceTier,
+          bodyHits: info.bodyHits,
+          score: info.score,
+        })
+      );
+    }
+  });
 
   // Prioritize PRIMARY -> SECONDARY_REPUTABLE_DOMAINS -> other non-Wikipedia -> relevanceScore -> resultPosition
   const rankWeight = (s: VerifiedSource): number => {
@@ -1855,6 +1953,30 @@ export function selectFlowdaCandidatesForExtraction(
 
   const selected = ranked.slice(0, FLOWDA_MAX_EXTRACT_PER_TOPIC);
   const selectedUrls = new Set(selected.map((s) => s.url));
+
+  for (const s of selected) {
+    const norm = s.url.replace(/\/+$/, "").toLowerCase();
+    const origIdx = candidateIndexMap.get(s) ?? normUrlIndexMap.get(norm);
+    if (origIdx !== undefined) {
+      const existing = decisionsByIdx.get(origIdx);
+      if (existing) {
+        existing.selected = true;
+        existing.rejectionReason = null;
+      }
+    }
+  }
+  for (const r of ranked.slice(FLOWDA_MAX_EXTRACT_PER_TOPIC)) {
+    const norm = r.url.replace(/\/+$/, "").toLowerCase();
+    const origIdx = candidateIndexMap.get(r) ?? normUrlIndexMap.get(norm);
+    if (origIdx !== undefined) {
+      const existing = decisionsByIdx.get(origIdx);
+      if (existing) {
+        existing.selected = false;
+        existing.rejectionReason = "RANKED_OUT_MAX_EXTRACT";
+      }
+    }
+  }
+
   const unselectedLeads = [
     ...ranked.slice(FLOWDA_MAX_EXTRACT_PER_TOPIC).map((s) => ({
       ...s,
@@ -1863,7 +1985,13 @@ export function selectFlowdaCandidatesForExtraction(
     ...rejectedOnTopic.filter((r) => !selectedUrls.has(r.url)),
   ];
 
-  return { selected, unselectedLeads };
+  const candidateDecisions: PreExtractionCandidateDecision[] = searchCandidates.map((c, idx) => {
+    const existing = decisionsByIdx.get(idx);
+    if (existing) return existing;
+    return initDecision(c, idx, { rejectionReason: "RANKED_OUT_MAX_EXTRACT" });
+  });
+
+  return { selected, unselectedLeads, candidateDecisions };
 }
 
 /**
@@ -2324,10 +2452,20 @@ async function fetchDuckDuckGoLite(query: string, timeoutMs = 4500): Promise<Ver
  * Scores every candidate source for topical relevance, domain authority, and off-topic noise,
  * rejecting irrelevant results so unrelated articles are never shown or cited.
  */
+interface ScoreFilterDecisionInfo {
+  source: VerifiedSource;
+  sourceTier: SourceAuthorityTier;
+  accepted: boolean;
+  rejectionReason: PreExtractionRejectionReason | null;
+  bodyHits: number | null;
+  score: number | null;
+}
+
 export function scoreAndFilterSources(
   candidates: VerifiedSource[],
   rawMessage: string,
-  query: string
+  query: string,
+  onDecision?: (info: ScoreFilterDecisionInfo) => void
 ): VerifiedSource[] {
   const queryTerms = extractSalientTerms(`${rawMessage} ${query}`);
   const { anchorGroups } = extractRelevanceAnchors(`${rawMessage} ${query}`);
@@ -2348,23 +2486,55 @@ export function scoreAndFilterSources(
   const seenUrls = new Set<string>();
 
   for (const src of candidates) {
-    if (!src.url || seenUrls.has(src.url)) continue;
+    if (!src.url || seenUrls.has(src.url)) {
+      if (src.url && seenUrls.has(src.url)) {
+        onDecision?.({
+          source: src,
+          sourceTier:
+            src.sourceTier ||
+            classifySourceTier(src.url, src.provider, src.urlResolved ?? !isAggregatorWrapperUrl(src.url)),
+          accepted: false,
+          rejectionReason: "DUPLICATE_URL",
+          bodyHits: null,
+          score: null,
+        });
+      }
+      continue;
+    }
     seenUrls.add(src.url);
 
     // Direct official documentation pages fetched for the exact intent are already verified high-relevance
     if (src.provider === "official_docs") {
       scored.push({ ...src, relevanceScore: 100 });
+      onDecision?.({
+        source: src,
+        sourceTier: "PRIMARY",
+        accepted: true,
+        rejectionReason: null,
+        bodyHits: null,
+        score: 100,
+      });
       continue;
     }
 
     const haystack = `${src.title} ${src.snippet} ${src.url}`.toLowerCase();
     const host = extractDomain(src.url);
+    const resolved = src.urlResolved ?? !isAggregatorWrapperUrl(src.url);
+    const tier = classifySourceTier(src.url, src.provider, resolved);
 
     // Entity/Subject relevance anchor gate:
     // When the question specifies an identifiable country, institution, or named entity (e.g. Nigeria/CBN),
     // reject clearly off-entity results (e.g. Minnesota Public Radio on "MPR" or Albany County COVID)
     // before extraction and verification.
     if (anchorGroups.length > 0 && !matchesRelevanceAnchor(haystack, host, anchorGroups)) {
+      onDecision?.({
+        source: src,
+        sourceTier: tier,
+        accepted: false,
+        rejectionReason: "ENTITY_ANCHOR_MISMATCH",
+        bodyHits: null,
+        score: null,
+      });
       continue;
     }
 
@@ -2376,7 +2546,17 @@ export function scoreAndFilterSources(
         break;
       }
     }
-    if (isOffTopicNoise) continue;
+    if (isOffTopicNoise) {
+      onDecision?.({
+        source: src,
+        sourceTier: tier,
+        accepted: false,
+        rejectionReason: "OFF_TOPIC_NOISE",
+        bodyHits: null,
+        score: null,
+      });
+      continue;
+    }
 
     // Compute salient keyword overlap
     let titleHits = 0;
@@ -2390,8 +2570,6 @@ export function scoreAndFilterSources(
     let score = titleHits * 14 + bodyHits * 8 + overlapRatio * 20;
 
     // Domain authority & primary-source prioritization
-    const resolved = src.urlResolved ?? !isAggregatorWrapperUrl(src.url);
-    const tier = classifySourceTier(src.url, src.provider, resolved);
     const homepageCheck = isGenericHomepageOrPortalUrl(src.url, src.title, src.snippet);
     if (homepageCheck.isGeneric) {
       // Generic root homepages/portals must NEVER outrank specific content documents via domain authority
@@ -2413,7 +2591,17 @@ export function scoreAndFilterSources(
         host === "cloud.google.com" ||
         host === "developers.googleblog.com" ||
         (/\bgemini\b/.test(haystack) && /\b(api|developer|rate limit|token|pricing|deprecat|sdk)\b/.test(haystack));
-      if (!matchesGeminiDev) continue;
+      if (!matchesGeminiDev) {
+        onDecision?.({
+          source: src,
+          sourceTier: tier,
+          accepted: false,
+          rejectionReason: "GEMINI_DEV_FILTER",
+          bodyHits,
+          score: Math.round(score),
+        });
+        continue;
+      }
     }
 
     // For general developer-docs queries, penalize generic Google News RSS headlines lacking technical terms
@@ -2423,7 +2611,27 @@ export function scoreAndFilterSources(
 
     // Hard relevance threshold: require at least 2 meaningful keyword matches (or 1 exact title hit on short queries)
     const minBodyHits = queryTerms.length <= 2 ? 1 : 2;
-    if (bodyHits < minBodyHits || score < 24) {
+    const roundedScore = Math.round(score);
+    if (bodyHits < minBodyHits) {
+      onDecision?.({
+        source: src,
+        sourceTier: tier,
+        accepted: false,
+        rejectionReason: "LOW_BODY_HITS",
+        bodyHits,
+        score: roundedScore,
+      });
+      continue;
+    }
+    if (score < 24) {
+      onDecision?.({
+        source: src,
+        sourceTier: tier,
+        accepted: false,
+        rejectionReason: "LOW_SCORE",
+        bodyHits,
+        score: roundedScore,
+      });
       continue;
     }
 
@@ -2431,7 +2639,15 @@ export function scoreAndFilterSources(
       ...src,
       urlResolved: resolved,
       sourceTier: tier,
-      relevanceScore: Math.round(score),
+      relevanceScore: roundedScore,
+    });
+    onDecision?.({
+      source: src,
+      sourceTier: tier,
+      accepted: true,
+      rejectionReason: null,
+      bodyHits,
+      score: roundedScore,
     });
   }
 
@@ -3208,7 +3424,7 @@ async function researchSingleTopic(topicItem: {
   let flowdaUnselectedLeads: VerifiedSource[] = [];
 
   if (flowdaOutcome.ok && flowdaOutcome.sources.length > 0) {
-    const { selected, unselectedLeads } = selectFlowdaCandidatesForExtraction(
+    const { selected, unselectedLeads, candidateDecisions } = selectFlowdaCandidatesForExtraction(
       flowdaOutcome.sources,
       topic,
       query
@@ -3236,6 +3452,7 @@ async function researchSingleTopic(topicItem: {
         extractionFailedCount,
         individualElapsedMs: extractOutcomes.map((o) => o.elapsedMs),
         errorKinds: extractOutcomes.filter((o) => !o.ok).map((o) => o.errorKind),
+        candidateDecisions,
       });
     } else {
       logFlowdaDiagnostic("FlowdaExtract", {
@@ -3246,6 +3463,7 @@ async function researchSingleTopic(topicItem: {
         extractionFailedCount: 0,
         individualElapsedMs: [],
         errorKinds: [],
+        candidateDecisions,
       });
     }
   }
