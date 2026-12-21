@@ -215,7 +215,7 @@ export function ChatHeader({
                 >
                   {allPersonas.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.name}
+                      {p.name} ({p.name.toUpperCase().includes("AI-2") ? "Male" : "Female"})
                     </option>
                   ))}
                 </select>
@@ -335,7 +335,7 @@ export function ChatHeader({
                 >
                   {allPersonas.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.name}
+                      {p.name} ({p.name.toUpperCase().includes("AI-2") ? "Male" : "Female"})
                     </option>
                   ))}
                 </select>

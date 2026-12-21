@@ -3,7 +3,7 @@
 import React, { useEffect, useRef, useState, useCallback } from "react";
 import { PhoneOff, Mic, MicOff, Volume2, VolumeX } from "lucide-react";
 import { AI_AVATARS, AiAvatarId } from "./avatars";
-import { DEFAULT_TTS_VOICE, TTS_VOICES } from "@/lib/voice/voices";
+import { DEFAULT_TTS_VOICE, TTS_VOICES, getPersonaVoiceProfile } from "@/lib/voice/voices";
 import { CallTone, getToneProsody } from "@/lib/voice/callTone";
 import { ContinuousCallRecorder } from "@/lib/audio/wavRecorder";
 
@@ -125,11 +125,17 @@ export function LiveCallModal({
   callbacksRef.current = { personaId, conversationId, onTurnCompleted };
 
   useEffect(() => {
+    const personaDefault = getPersonaVoiceProfile(personaName).voiceId;
+    const perPersonaKey = `${VOICE_STORAGE_KEY}_${personaName || "default"}`;
     try {
-      const saved = localStorage.getItem(VOICE_STORAGE_KEY);
-      if (saved && TTS_VOICES.some((v) => v.id === saved)) setSelectedVoice(saved);
+      const saved = localStorage.getItem(perPersonaKey);
+      if (saved && TTS_VOICES.some((v) => v.id === saved)) {
+        setSelectedVoice(saved);
+        return;
+      }
     } catch {}
-  }, []);
+    setSelectedVoice(personaDefault || DEFAULT_TTS_VOICE);
+  }, [personaName]);
 
   const getPlayer = useCallback(() => {
     if (!audioRef.current && typeof window !== "undefined") {
@@ -540,7 +546,7 @@ export function LiveCallModal({
     setSelectedVoice(nextVoice);
     selectedVoiceRef.current = nextVoice;
     try {
-      localStorage.setItem(VOICE_STORAGE_KEY, nextVoice);
+      localStorage.setItem(`${VOICE_STORAGE_KEY}_${personaName || "default"}`, nextVoice);
     } catch {}
   };
 

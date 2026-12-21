@@ -4,6 +4,8 @@ import React, { useState, useRef, useLayoutEffect } from "react";
 import { Bot, Reply, Sparkles, History, ThumbsUp, ThumbsDown, SmilePlus, Pencil, Check, X, Loader2, FileText, Film, Trash2, ChevronDown, Copy, PhoneIncoming, PhoneOutgoing, PhoneMissed, PhoneOff } from "lucide-react";
 import { CHAT_THEMES, ChatThemeId } from "./themes";
 import { AI_AVATARS, AiAvatarId } from "./avatars";
+import { AiVoiceNotePlayer } from "./AiVoiceNotePlayer";
+import { getPersonaVoiceProfile } from "@/lib/voice/voices";
 
 export const QUICK_REACTIONS = ["❤️", "😂", "😭", "🔥", "👀", "🫶"];
 
@@ -891,7 +893,27 @@ export function MessageList({
                     </div>
                   )}
 
-                  {renderMessageContent(msg.content, false)}
+                  {msg.attachmentType === "audio" ? (
+                    (() => {
+                      const voiceProfile = getPersonaVoiceProfile(
+                        msg.attachmentName === "male"
+                          ? "AI-2"
+                          : msg.attachmentName === "female"
+                          ? "AI-1"
+                          : personaName
+                      );
+                      return (
+                        <AiVoiceNotePlayer
+                          text={stripInternalMarkers(msg.content)}
+                          voiceId={voiceProfile.voiceId}
+                          genderLabel={voiceProfile.genderLabel}
+                          initialAudioUrl={msg.attachmentPreview || null}
+                        />
+                      );
+                    })()
+                  ) : (
+                    renderMessageContent(msg.content, false)
+                  )}
 
                   <div className="flex items-center flex-wrap gap-2 mt-1.5">
                     <span className="text-[10px] text-zinc-400/80">{formatTime(msg.timestamp)}</span>

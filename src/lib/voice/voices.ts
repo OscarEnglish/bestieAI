@@ -3,18 +3,46 @@ export interface TtsVoiceOption {
   label: string;
   lang: string;
   shortLabel: string;
+  gender: "female" | "male";
 }
 
 export const TTS_VOICES: TtsVoiceOption[] = [
-  { id: "en-NG-EzinneNeural", label: "Nigerian Female (Ezinne)", shortLabel: "NG • Female", lang: "en-NG" },
-  { id: "en-NG-AbeoNeural", label: "Nigerian Male (Abeo)", shortLabel: "NG • Male", lang: "en-NG" },
-  { id: "en-US-AriaNeural", label: "US Female (Aria)", shortLabel: "US • Female", lang: "en-US" },
-  { id: "en-US-GuyNeural", label: "US Male (Guy)", shortLabel: "US • Male", lang: "en-US" },
-  { id: "en-GB-SoniaNeural", label: "UK Female (Sonia)", shortLabel: "UK • Female", lang: "en-GB" },
-  { id: "en-GB-RyanNeural", label: "UK Male (Ryan)", shortLabel: "UK • Male", lang: "en-GB" },
+  { id: "en-NG-EzinneNeural", label: "Nigerian Female (Ezinne)", shortLabel: "NG • Female", lang: "en-NG", gender: "female" },
+  { id: "en-NG-AbeoNeural", label: "Nigerian Male (Abeo)", shortLabel: "NG • Male", lang: "en-NG", gender: "male" },
+  { id: "en-US-AriaNeural", label: "US Female (Aria)", shortLabel: "US • Female", lang: "en-US", gender: "female" },
+  { id: "en-US-GuyNeural", label: "US Male (Guy)", shortLabel: "US • Male", lang: "en-US", gender: "male" },
+  { id: "en-GB-SoniaNeural", label: "UK Female (Sonia)", shortLabel: "UK • Female", lang: "en-GB", gender: "female" },
+  { id: "en-GB-RyanNeural", label: "UK Male (Ryan)", shortLabel: "UK • Male", lang: "en-GB", gender: "male" },
 ];
 
 export const DEFAULT_TTS_VOICE = "en-GB-RyanNeural";
+
+export interface PersonaVoiceProfile {
+  gender: "female" | "male";
+  genderLabel: "Female" | "Male";
+  voiceId: string;
+}
+
+/**
+ * Maps each persona to its gender & default neural voice:
+ * - AI-1 -> Lady (Female, UK Sonia neural voice)
+ * - AI-2 -> Guy (Male, UK Ryan neural voice)
+ */
+export function getPersonaVoiceProfile(personaName?: string | null): PersonaVoiceProfile {
+  const normalized = (personaName || "").trim().toUpperCase();
+  if (normalized.includes("AI-2") || normalized === "2") {
+    return {
+      gender: "male",
+      genderLabel: "Male",
+      voiceId: "en-GB-RyanNeural",
+    };
+  }
+  return {
+    gender: "female",
+    genderLabel: "Female",
+    voiceId: "en-GB-SoniaNeural",
+  };
+}
 
 export function getTtsVoiceOption(voiceId?: string | null): TtsVoiceOption {
   return (
@@ -22,4 +50,31 @@ export function getTtsVoiceOption(voiceId?: string | null): TtsVoiceOption {
     TTS_VOICES.find((v) => v.id === DEFAULT_TTS_VOICE) ||
     TTS_VOICES[0]
   );
+}
+
+/**
+ * Decides organically whether Bestie AI should reply with a playable Voice Note or Text:
+ * - Explicit request ("send a vn", "drop a voice note"): always voice note
+ * - Long/technical/code/link replies: always text
+ * - User sent a voice note: natural ~55% voice note / ~45% text variation
+ */
+export function shouldReplyWithVoiceNote(
+  userText: string,
+  aiReply: string,
+  userSentAudio: boolean
+): boolean {
+  const cleanReply = (aiReply || "").trim();
+  if (!cleanReply || cleanReply.length > 360) return false;
+  if (/```|https?:\/\/|^\s*[-*•\d]+\.\s/m.test(cleanReply)) return false;
+
+  const u = (userText || "").toLowerCase();
+  const askedForVn = /\b(send (me )?a (voice note|vn)|drop a (voice note|vn)|reply (with|in) (a )?(voice note|vn|voice)|use voice note)\b/.test(
+    u
+  );
+  if (askedForVn) return true;
+
+  if (userSentAudio) {
+    return Math.random() < 0.55;
+  }
+  return false;
 }

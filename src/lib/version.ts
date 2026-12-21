@@ -1,5 +1,5 @@
-export const APP_VERSION = "2.1.2";
+export const APP_VERSION = "2.2.0";
 export const APP_NAME = "Bestie AI";
 export const APP_BRAND = "Osen Labs";
 export const RELEASE_NOTES =
-  "AI now always messages first immediately when a new chat opens (including right after finishing the App Guide), with fresh, varied, non-rigid openers.";
+  "Assigned persona genders (AI-1 Female / AI-2 Male) and added natural Voice Note replies with playable waveform bubbles + collapsible transcript that organically vary between voice notes and text.";

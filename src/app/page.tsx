@@ -15,6 +15,7 @@ import {
   saveScheduledCall,
   ScheduledCallPlan,
 } from "@/lib/voice/callScheduler";
+import { getPersonaVoiceProfile, shouldReplyWithVoiceNote } from "@/lib/voice/voices";
 import { ChatInput, PendingAttachment } from "@/components/chat/ChatInput";
 import { CHAT_THEMES, ChatThemeId } from "@/components/chat/themes";
 import { AI_AVATARS, AiAvatarId } from "@/components/chat/avatars";
@@ -1084,12 +1085,45 @@ export default function BestieChatPage() {
               },
             ];
 
+      const userSentAudio = Boolean(
+        currentAttachment?.mimeType?.startsWith("audio/") ||
+          currentAttachments.some((a) => a.mimeType?.startsWith("audio/"))
+      );
+      const userPromptText = singleItem?.content || batch.map((b) => b.content).join(" ");
+      const voiceProfile = getPersonaVoiceProfile(persona?.name);
+
       for (let i = 0; i < incomingReplies.length; i++) {
-        const replyItem = incomingReplies[i];
+        let replyItem = incomingReplies[i];
         if (i > 0) {
           setIsTyping(true);
           await new Promise((r) => setTimeout(r, 600));
         }
+
+        // Organically vary between playable AI Voice Note (Lady for AI-1, Guy for AI-2) and Text
+        if (
+          i === incomingReplies.length - 1 &&
+          shouldReplyWithVoiceNote(userPromptText, replyItem.content, userSentAudio)
+        ) {
+          try {
+            const ttsRes = await fetch("/api/tts", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ text: replyItem.content, voice: voiceProfile.voiceId }),
+            });
+            if (ttsRes.ok) {
+              const blob = await ttsRes.blob();
+              if (blob && blob.size > 200) {
+                replyItem = {
+                  ...replyItem,
+                  attachmentType: "audio",
+                  attachmentName: voiceProfile.gender,
+                  attachmentPreview: URL.createObjectURL(blob),
+                };
+              }
+            }
+          } catch {}
+        }
+
         setIsTyping(false);
         setMessages((prev) => [...prev, replyItem]);
         scrollToBottom();
@@ -2273,13 +2307,13 @@ export default function BestieChatPage() {
                 }`}
               >
                 <div className="flex items-center justify-between">
-                  <span className="text-sm font-bold text-white">AI-1</span>
+                  <span className="text-sm font-bold text-white">AI-1 • Female</span>
                   <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300">
                     Warm Bestie
                   </span>
                 </div>
                 <p className="text-[11px] text-zinc-300 leading-relaxed">
-                  Warm, expressive, emotionally attuned, supportive, loves deep gist and playful banter.
+                  Lady voice • Warm, expressive, emotionally attuned, supportive, loves deep gist and playful banter.
                 </p>
               </button>
 
@@ -2293,13 +2327,13 @@ export default function BestieChatPage() {
                 }`}
               >
                 <div className="flex items-center justify-between">
-                  <span className="text-sm font-bold text-white">AI-2</span>
+                  <span className="text-sm font-bold text-white">AI-2 • Male</span>
                   <span className="text-[10px] px-2 py-0.5 rounded-full bg-purple-500/20 text-purple-300">
                     Savage &amp; Witty
                   </span>
                 </div>
                 <p className="text-[11px] text-zinc-300 leading-relaxed">
-                  Sarcastic, thick-skinned, dry humor, loves dark banter &amp; roasts, hates lies.
+                  Guy voice • Sarcastic, thick-skinned, dry humor, loves dark banter &amp; roasts, hates lies.
                 </p>
               </button>
             </div>
