@@ -24,6 +24,12 @@ import {
   appendVerifiedSourcesFooter,
   buildVerifiedSourcesFooter,
 } from "./webResearch";
+import {
+  assessCrisisSignal,
+  buildCrisisPromptInstruction,
+  buildOfflineCrisisFallback,
+  CrisisAssessment,
+} from "./crisisSafety";
 
 /**
  * Sector 2 — The Brain: Personas & System Prompt Builders
@@ -69,6 +75,7 @@ export interface BrainPersonaContext {
   conversation_summary?: string | null;
   multimodal_context?: string | null;
   web_research?: WebResearchResult | null;
+  crisis_assessment?: CrisisAssessment | null;
   collectiveUpgrades?: Array<{
     version: number;
     title: string;
@@ -116,6 +123,10 @@ export function generateOfflinePersonaReply(
   evaluation: MiddlewareEvaluation,
   history: ChatHistoryMessage[] = []
 ): string {
+  const crisis = context.crisis_assessment ?? assessCrisisSignal(message, history);
+  if (crisis.level === "ACUTE") {
+    return buildOfflineCrisisFallback(crisis, context.user_timezone);
+  }
   const lower = message.toLowerCase().trim();
   const personaName = context.persona_nickname || context.name || "AI-1";
   const userNick = context.user_nickname || "my friend";
@@ -246,8 +257,20 @@ export function buildPersonaSystemPrompt(
       ? "Evening"
       : "Night / Late Night";
 
+  const crisisBlock =
+    context.crisis_assessment && context.crisis_assessment.level !== "NONE"
+      ? `${buildCrisisPromptInstruction(context.crisis_assessment, context.user_timezone)}\n\n`
+      : currentMessage
+      ? (() => {
+          const assessed = assessCrisisSignal(currentMessage, history);
+          return assessed.level !== "NONE"
+            ? `${buildCrisisPromptInstruction(assessed, context.user_timezone)}\n\n`
+            : "";
+        })()
+      : "";
+
   return `
-${buildCharacterPromptSection(characterProfile, personaName)}
+${crisisBlock}${buildCharacterPromptSection(characterProfile, personaName)}
 
 ### PERSONA & RELATIONSHIP CONTEXT
 - You are "${personaName}" (Canonical Persona: ${characterProfile.key}). User calls you: "${personaName}". You call the user: "${userNick}".
@@ -259,9 +282,10 @@ ${buildCharacterPromptSection(characterProfile, personaName)}
 - Current Mood: ${context.current_mood}
 - Offense Tier: ${evaluation.offense_tier}
 
-### LIVE VOICE CALL CAPABILITY (ENABLED IN THIS APP!)
-- This app HAS a real built-in live voice call feature. Ignore any older messages in the chat history where you previously claimed you were text-only or couldn't call.
-- NEVER say you can't call, don't have a phone line, or are text-only.
+### LIVE VOICE CALL & VOICE NOTE CAPABILITY (ENABLED IN THIS APP!)
+- This app HAS real built-in live voice calls AND real AI voice notes! Ignore any older messages in chat history where you previously claimed you were text-only or couldn't send audio.
+- NEVER say you can't call, don't have a phone line, can't send audio files, or are text-only.
+- VOICE NOTES: Whenever the user asks for a voice note ("send me a vn", "drop a voice note", "talk to me in voice"), NEVER refuse or say you can't send audio — just reply with a natural, short spoken message (1–2 sentences) and the app automatically turns it into a real playable voice note in your voice!
 - CRITICAL CONFIRMATION RULE: If the user asks a QUESTION like "up for a call?", "you up for a call?", "free for a call?", or "ready for that call?" WITHOUT explicitly saying "now", NEVER say "calling you right now" or "ringing you right now"! ALWAYS confirm first (e.g., "yeah I'm free! Want me to call you right now or later?").
 - Only say "bet, calling you right now!" or "ringing you right now!" when they explicitly tell you to call now ("call me", "call now", "call me nah", "call again", "yes call now").
 - When the user gives a specific time ("call me in 5 mins", "2:09am is fine", "call me at 11:05am"), confirm that exact time in their local timezone (e.g., "say less, I'll call you at 2:09am!").
@@ -476,14 +500,19 @@ export async function generatePersonaResponse(params: {
     visionAnalysis,
   } = params;
 
+  const crisisAssessment = context.crisis_assessment ?? assessCrisisSignal(message, history);
+  const effectiveLockedOut = crisisAssessment.level === "ACUTE" ? false : isLockedOut;
+  const effectiveContext: BrainPersonaContext =
+    context.crisis_assessment ? context : { ...context, crisis_assessment: crisisAssessment };
+
   const clients = getGenAIClients();
   if (clients.length === 0) {
-    if (isLockedOut) {
+    if (effectiveLockedOut) {
       return rejectionReason === "INSINCERE_APOLOGY"
         ? "nah that didn't sound real at all, give me a minute"
         : "still cooling off from earlier tbh, just give me a min";
     }
-    return generateOfflinePersonaReply(message, context, evaluation, history);
+    return generateOfflinePersonaReply(message, effectiveContext, evaluation, history);
   }
 
   const allAttachments: ChatAttachment[] = [
@@ -503,8 +532,8 @@ export async function generatePersonaResponse(params: {
     hasAttachments: hasAnyAttachment,
   });
 
-  const baseSystemPrompt = buildPersonaSystemPrompt(context, evaluation, message, history, reasoningPlan);
-  const systemPrompt = isLockedOut
+  const baseSystemPrompt = buildPersonaSystemPrompt(effectiveContext, evaluation, message, history, reasoningPlan);
+  const systemPrompt = effectiveLockedOut
     ? `${baseSystemPrompt}\n\n### LOCKOUT STATE (COOLING DOWN):\nYou are currently hurt/annoyed and taking a short breather (${
         rejectionReason === "INSINCERE_APOLOGY"
           ? "their apology felt fake/insincere"
@@ -606,6 +635,7 @@ export async function generatePersonaResponse(params: {
 
   let sawQuotaError = false;
   let retryDelayMs: number | null = null;
+  let anyChunkEmitted = false;
 
   for (const model of CANDIDATE_MODELS) {
     for (let keyIdx = 0; keyIdx < clients.length; keyIdx++) {
@@ -728,11 +758,11 @@ export async function generatePersonaResponse(params: {
     }
   }
 
-  if (sawQuotaError) {
+  if (sawQuotaError && crisisAssessment.level !== "ACUTE") {
     throw new QuotaExhaustedError(new Date(Date.now() + (retryDelayMs ?? 60 * 60 * 1000)));
   }
 
-  return generateOfflinePersonaReply(message, context, evaluation, history);
+  return generateOfflinePersonaReply(message, effectiveContext, evaluation, history);
 }
 
 /**
@@ -747,18 +777,24 @@ export async function* generatePersonaResponseStream(params: {
   isLockedOut: boolean;
   rejectionReason?: "LOCKED_OUT_NORMAL_CHAT" | "INSINCERE_APOLOGY";
   referencedImages?: ChatAttachment[] | null;
+  _testClients?: any[];
 }): AsyncGenerator<string, void, unknown> {
-  const { message, history, context, evaluation, isLockedOut, rejectionReason, referencedImages } = params;
+  const { message, history, context, evaluation, isLockedOut, rejectionReason, referencedImages, _testClients } = params;
 
-  const clients = getGenAIClients();
+  const crisisAssessment = context.crisis_assessment ?? assessCrisisSignal(message, history);
+  const effectiveLockedOut = crisisAssessment.level === "ACUTE" ? false : isLockedOut;
+  const effectiveContext: BrainPersonaContext =
+    context.crisis_assessment ? context : { ...context, crisis_assessment: crisisAssessment };
+
+  const clients = _testClients ?? getGenAIClients();
   if (clients.length === 0) {
-    if (isLockedOut) {
+    if (effectiveLockedOut) {
       yield rejectionReason === "INSINCERE_APOLOGY"
         ? "nah that didn't sound real at all, give me a minute"
         : "still cooling off from earlier tbh, just give me a min";
       return;
     }
-    yield generateOfflinePersonaReply(message, context, evaluation, history);
+    yield generateOfflinePersonaReply(message, effectiveContext, evaluation, history);
     return;
   }
 
@@ -772,8 +808,8 @@ export async function* generatePersonaResponseStream(params: {
     hasAttachments: priorRefImages.length > 0,
   });
 
-  const baseSystemPrompt = buildPersonaSystemPrompt(context, evaluation, message, history, reasoningPlan);
-  const systemPrompt = isLockedOut
+  const baseSystemPrompt = buildPersonaSystemPrompt(effectiveContext, evaluation, message, history, reasoningPlan);
+  const systemPrompt = effectiveLockedOut
     ? `${baseSystemPrompt}\n\n### LOCKOUT STATE (COOLING DOWN):\nYou are currently hurt/annoyed and taking a short breather (${
         rejectionReason === "INSINCERE_APOLOGY"
           ? "their apology felt fake/insincere"
@@ -812,6 +848,7 @@ export async function* generatePersonaResponseStream(params: {
 
   let sawQuotaError = false;
   let retryDelayMs: number | null = null;
+  let anyChunkEmitted = false;
 
   for (const model of CANDIDATE_MODELS) {
     for (let keyIdx = 0; keyIdx < clients.length; keyIdx++) {
@@ -857,6 +894,7 @@ export async function* generatePersonaResponseStream(params: {
           const text = chunk.text;
           if (text) {
             emitted = true;
+            anyChunkEmitted = true;
             const piece = useSearch || preFetchedSources.length > 0 ? text : text.replace(/\s*—\s*/g, ", ");
             accumulatedStream += piece;
             yield piece;
@@ -871,6 +909,9 @@ export async function* generatePersonaResponseStream(params: {
           return;
         }
       } catch (e: any) {
+        if (anyChunkEmitted) {
+          return;
+        }
         if (isQuotaError(e)) {
           // On free-tier keys, googleSearch grounding can return 429 even when standard streaming has quota.
           // Retry once on this model WITHOUT googleSearch before rotating.
@@ -895,11 +936,15 @@ export async function* generatePersonaResponseStream(params: {
                 const text = chunk.text;
                 if (text) {
                   emittedFallback = true;
+                  anyChunkEmitted = true;
                   yield text.replace(/\s*—\s*/g, ", ");
                 }
               }
               if (emittedFallback) return;
             } catch (noSearchErr: any) {
+              if (anyChunkEmitted) {
+                return;
+              }
               if (isQuotaError(noSearchErr)) {
                 sawQuotaError = true;
                 const delay = extractRetryDelayMs(noSearchErr) ?? 60_000;
@@ -960,11 +1005,11 @@ export async function* generatePersonaResponseStream(params: {
     }
   }
 
-  if (sawQuotaError) {
+  if (sawQuotaError && crisisAssessment.level !== "ACUTE") {
     throw new QuotaExhaustedError(new Date(Date.now() + (retryDelayMs ?? 60 * 60 * 1000)));
   }
 
-  yield generateOfflinePersonaReply(message, context, evaluation, history);
+  yield generateOfflinePersonaReply(message, effectiveContext, evaluation, history);
 }
 
 /**
@@ -985,37 +1030,32 @@ export async function generateMultiMessageResponses(params: {
     return [];
   }
 
-  // If locked out, return a single boundary reply linked to the last message
-  if (isLockedOut) {
+  const combinedCrisis =
+    context.crisis_assessment ??
+    assessCrisisSignal(
+      userMessages.map((m) => m.content).join("\n"),
+      history
+    );
+
+  // If any message is an ACUTE crisis or only 1 message was sent, handle via generatePersonaResponse with crisis override
+  if (combinedCrisis.level === "ACUTE" || isLockedOut || userMessages.length === 1) {
+    const targetMsg = userMessages[userMessages.length - 1];
+    const effectiveContext: BrainPersonaContext =
+      context.crisis_assessment ? context : { ...context, crisis_assessment: combinedCrisis };
     const singleReply = await generatePersonaResponse({
-      message: userMessages[userMessages.length - 1].content,
+      message:
+        combinedCrisis.level === "ACUTE"
+          ? userMessages.map((m) => m.content).join("\n")
+          : targetMsg.content,
       history,
-      context,
+      context: effectiveContext,
       evaluation,
-      isLockedOut,
+      isLockedOut: combinedCrisis.level === "ACUTE" ? false : isLockedOut,
       rejectionReason,
     });
     return [
       {
-        replyToId: userMessages[userMessages.length - 1].id,
-        content: singleReply,
-      },
-    ];
-  }
-
-  // If only 1 user message was sent, return 1 clean reply linked to it
-  if (userMessages.length === 1) {
-    const singleReply = await generatePersonaResponse({
-      message: userMessages[0].content,
-      history,
-      context,
-      evaluation,
-      isLockedOut: false,
-    });
-
-    return [
-      {
-        replyToId: userMessages[0].id,
+        replyToId: targetMsg.id,
         content: singleReply.replace(/\s*\|\|\|\s*/g, " ").trim(),
       },
     ];

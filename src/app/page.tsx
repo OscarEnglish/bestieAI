@@ -927,6 +927,38 @@ export default function BestieChatPage() {
                 setOffenseTier(payload.relationship.offense_tier || 0);
               }
               if (typeof payload.is_locked === "boolean") setIsLocked(payload.is_locked);
+
+              // If user explicitly asked for a voice note in text ("send me a vn"), convert reply into playable VN!
+              const finalText = typeof payload.reply === "string" ? payload.reply : "";
+              const targetMsgId = payload.savedAssistantMessageId
+                ? String(payload.savedAssistantMessageId)
+                : streamMsgId;
+              if (singleItem && finalText && shouldReplyWithVoiceNote(singleItem.content, finalText, false)) {
+                const vp = getPersonaVoiceProfile(persona?.name);
+                fetch("/api/tts", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ text: finalText, voice: vp.voiceId }),
+                })
+                  .then((r) => (r.ok ? r.blob() : null))
+                  .then((blob) => {
+                    if (!blob || blob.size < 200) return;
+                    const audioUrl = URL.createObjectURL(blob);
+                    setMessages((prev) =>
+                      prev.map((m) =>
+                        m.id === targetMsgId || m.id === streamMsgId
+                          ? {
+                              ...m,
+                              attachmentType: "audio",
+                              attachmentName: vp.gender,
+                              attachmentPreview: audioUrl,
+                            }
+                          : m
+                      )
+                    );
+                  })
+                  .catch(() => {});
+              }
             } else if (payload.type === "quota_exhausted") {
               activateQuotaLockout(payload.renew_at);
               setResearchStatus(null);

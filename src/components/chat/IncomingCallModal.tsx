@@ -51,29 +51,36 @@ export function IncomingCallModal({
         if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
 
         const now = audioCtx.currentTime;
-        // Two warm dual-tone WhatsApp-style chime pulses per ring cycle
+        // Loud, unmistakable multi-harmonic phone/WhatsApp-style ringtone bursts
         const pulses = [
-          { start: 0.0, f1: 587.33, f2: 783.99 }, // D5 + G5
-          { start: 0.28, f1: 659.25, f2: 880.0 }, // E5 + A5
+          { start: 0.0, dur: 0.24, f1: 783.99, f2: 1046.5, f3: 1567.98 }, // G5 + C6 + G6
+          { start: 0.28, dur: 0.24, f1: 880.0, f2: 1174.66, f3: 1760.0 }, // A5 + D6 + A6
+          { start: 0.56, dur: 0.34, f1: 987.77, f2: 1318.51, f3: 1975.53 }, // B5 + E6 + B6
         ];
         for (const p of pulses) {
           const osc1 = audioCtx.createOscillator();
           const osc2 = audioCtx.createOscillator();
+          const osc3 = audioCtx.createOscillator();
           const gain = audioCtx.createGain();
-          osc1.type = "sine";
-          osc2.type = "triangle";
+          osc1.type = "triangle";
+          osc2.type = "sine";
+          osc3.type = "sine";
           osc1.frequency.setValueAtTime(p.f1, now + p.start);
           osc2.frequency.setValueAtTime(p.f2, now + p.start);
+          osc3.frequency.setValueAtTime(p.f3, now + p.start);
           gain.gain.setValueAtTime(0.001, now + p.start);
-          gain.gain.exponentialRampToValueAtTime(0.14, now + p.start + 0.03);
-          gain.gain.exponentialRampToValueAtTime(0.001, now + p.start + 0.25);
+          gain.gain.exponentialRampToValueAtTime(0.72, now + p.start + 0.02);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + p.start + p.dur);
           osc1.connect(gain);
           osc2.connect(gain);
+          osc3.connect(gain);
           gain.connect(audioCtx.destination);
           osc1.start(now + p.start);
           osc2.start(now + p.start);
-          osc1.stop(now + p.start + 0.26);
-          osc2.stop(now + p.start + 0.26);
+          osc3.start(now + p.start);
+          osc1.stop(now + p.start + p.dur + 0.02);
+          osc2.stop(now + p.start + p.dur + 0.02);
+          osc3.stop(now + p.start + p.dur + 0.02);
         }
       } catch {}
     };
