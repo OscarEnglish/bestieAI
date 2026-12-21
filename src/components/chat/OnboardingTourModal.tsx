@@ -168,18 +168,55 @@ export function OnboardingTourModal({
     cardTop = 88;
   }
 
+  // Cutout bounds with a small breathing pad around the highlighted interactive element
+  const pad = 6;
+  const cutTop = targetRect ? Math.max(0, targetRect.top - pad) : 0;
+  const cutLeft = targetRect ? Math.max(0, targetRect.left - pad) : 0;
+  const cutWidth = targetRect ? targetRect.width + pad * 2 : 0;
+  const cutHeight = targetRect ? targetRect.height + pad * 2 : 0;
+  const cutBottom = cutTop + cutHeight;
+  const cutRight = cutLeft + cutWidth;
+
   return (
     <div className="fixed inset-0 z-40 pointer-events-none">
-      {/* Live Spotlight Ring around the real interactive button/input (never blocks clicks/typing!) */}
+      {/* 4-Panel Blurred & Blocking Backdrop: blurs & disables everything EXCEPT the active cutout */}
+      {targetRect ? (
+        <>
+          {/* Top blur shield */}
+          <div
+            style={{ top: 0, left: 0, right: 0, height: `${cutTop}px` }}
+            className="fixed bg-black/65 backdrop-blur-[4px] pointer-events-auto transition-all duration-300"
+          />
+          {/* Bottom blur shield */}
+          <div
+            style={{ top: `${cutBottom}px`, left: 0, right: 0, bottom: 0 }}
+            className="fixed bg-black/65 backdrop-blur-[4px] pointer-events-auto transition-all duration-300"
+          />
+          {/* Left blur shield */}
+          <div
+            style={{ top: `${cutTop}px`, left: 0, width: `${cutLeft}px`, height: `${cutHeight}px` }}
+            className="fixed bg-black/65 backdrop-blur-[4px] pointer-events-auto transition-all duration-300"
+          />
+          {/* Right blur shield */}
+          <div
+            style={{ top: `${cutTop}px`, left: `${cutRight}px`, right: 0, height: `${cutHeight}px` }}
+            className="fixed bg-black/65 backdrop-blur-[4px] pointer-events-auto transition-all duration-300"
+          />
+        </>
+      ) : (
+        <div className="fixed inset-0 bg-black/65 backdrop-blur-[4px] pointer-events-auto" />
+      )}
+
+      {/* Live Spotlight Ring around the crystal-clear interactive cutout */}
       {targetRect && (
         <div
           style={{
-            top: targetRect.top - 5,
-            left: targetRect.left - 5,
-            width: targetRect.width + 10,
-            height: targetRect.height + 10,
+            top: cutTop,
+            left: cutLeft,
+            width: cutWidth,
+            height: cutHeight,
           }}
-          className="fixed rounded-2xl border-2 border-emerald-400 shadow-[0_0_0_4px_rgba(16,185,129,0.22),0_0_24px_rgba(16,185,129,0.55)] animate-pulse pointer-events-none transition-all duration-300"
+          className="fixed rounded-2xl border-2 border-emerald-400 shadow-[0_0_0_3px_rgba(16,185,129,0.28),0_0_26px_rgba(16,185,129,0.65)] animate-pulse pointer-events-none transition-all duration-300"
         />
       )}
 
@@ -191,7 +228,7 @@ export function OnboardingTourModal({
           ...(cardTop !== undefined ? { top: `${cardTop}px` } : {}),
           ...(cardBottom !== undefined ? { bottom: `${cardBottom}px` } : {}),
         }}
-        className="fixed pointer-events-auto bg-[#111b21]/95 backdrop-blur-md border border-emerald-400/45 rounded-2xl p-4 shadow-2xl space-y-3 transition-all duration-300"
+        className="fixed z-50 pointer-events-auto bg-[#111b21]/95 backdrop-blur-md border border-emerald-400/50 rounded-2xl p-4 shadow-2xl space-y-3 transition-all duration-300"
       >
         {/* Pointer Arrow pointing directly at the highlighted element */}
         {targetRect && (
