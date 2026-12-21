@@ -8,6 +8,7 @@ import { LockoutBanner } from "@/components/chat/LockoutBanner";
 import { QuotaBanner } from "@/components/chat/QuotaBanner";
 import { LiveCallModal } from "@/components/chat/LiveCallModal";
 import { IncomingCallModal } from "@/components/chat/IncomingCallModal";
+import { OnboardingTourModal, TOUR_STORAGE_KEY } from "@/components/chat/OnboardingTourModal";
 import {
   detectScheduledCallFromTurn,
   loadScheduledCall,
@@ -165,6 +166,8 @@ export default function BestieChatPage() {
   const [showInstallModal, setShowInstallModal] = useState(false);
   const [canAutoInstall, setCanAutoInstall] = useState(false);
   const [showLiveCall, setShowLiveCall] = useState(false);
+  const [showTutorialModal, setShowTutorialModal] = useState(false);
+  const welcomeTriggeredConvRef = useRef<string | null>(null);
   const [liveCallDirection, setLiveCallDirection] = useState<"incoming" | "outgoing">("outgoing");
   const [liveCallReason, setLiveCallReason] = useState<string | null>(null);
   const [incomingCall, setIncomingCall] = useState<ScheduledCallPlan | null>(null);
@@ -308,7 +311,48 @@ export default function BestieChatPage() {
           setStoredHistory(data.relationship.messages);
           // Automatically restore latest messages so refreshing never wipes your active chat
           setMessages(data.relationship.messages);
+
+          // If user just logged into a fresh/empty chat, let AI send the very first opening text!
+          const convKey = data.conversation?.id || data.persona?.id || "default";
+          if (
+            data.relationship.messages.length === 0 &&
+            !data.is_locked &&
+            welcomeTriggeredConvRef.current !== convKey
+          ) {
+            welcomeTriggeredConvRef.current = convKey;
+            setIsTyping(true);
+            fetch("/api/welcome-opening", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                personaId: data.persona?.id,
+                conversationId: data.conversation?.id,
+                userTimeZone:
+                  typeof Intl !== "undefined"
+                    ? Intl.DateTimeFormat().resolvedOptions().timeZone
+                    : undefined,
+              }),
+            })
+              .then((r) => r.json())
+              .then((resData) => {
+                if (resData?.initiated && resData?.message) {
+                  setMessages((prev) => (prev.length === 0 ? [resData.message] : prev));
+                  lastActivityTimeRef.current = Date.now();
+                }
+              })
+              .catch(() => {})
+              .finally(() => setIsTyping(false));
+          }
         }
+      }
+
+      // Show interactive step-by-step tutorial once for first-time users (unless persona setup is open)
+      if (typeof window !== "undefined" && data.user?.onboardedPersonaChoice !== false) {
+        try {
+          if (!localStorage.getItem(TOUR_STORAGE_KEY)) {
+            setShowTutorialModal(true);
+          }
+        } catch {}
       }
 
       if (typeof data.is_locked === "boolean") {
@@ -1556,6 +1600,7 @@ export default function BestieChatPage() {
             setLiveCallReason(null);
             setShowLiveCall(true);
           }}
+          onOpenTutorial={() => setShowTutorialModal(true)}
           onOpenConversations={() => {
             setShowConversationsModal(true);
             if (persona?.id) {
@@ -2509,6 +2554,12 @@ export default function BestieChatPage() {
           </div>
         </div>
       )}
+      <OnboardingTourModal
+        open={showTutorialModal}
+        personaName={personaNickname || persona?.name || "Bestie AI"}
+        onClose={() => setShowTutorialModal(false)}
+      />
+
       <IncomingCallModal
         open={Boolean(incomingCall)}
         personaName={persona?.name || "AI-1"}

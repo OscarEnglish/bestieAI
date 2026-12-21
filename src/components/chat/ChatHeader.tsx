@@ -21,6 +21,7 @@ import {
   History,
   Download,
   Phone,
+  BookOpen,
 } from "lucide-react";
 import { CHAT_THEMES, ChatThemeId } from "./themes";
 import { AI_AVATARS, AiAvatarId } from "./avatars";
@@ -48,6 +49,7 @@ export interface ChatHeaderProps {
   onOpenKeyModal: () => void;
   onNewChat?: () => void;
   onStartCall?: () => void;
+  onOpenTutorial?: () => void;
   onOpenConversations?: () => void;
   conversationsCount?: number;
   onSimulateRoutine?: () => void;
@@ -84,6 +86,7 @@ export function ChatHeader({
   onOpenKeyModal,
   onNewChat,
   onStartCall,
+  onOpenTutorial,
   onOpenConversations,
   conversationsCount = 0,
   onSimulateRoutine,
@@ -537,6 +540,19 @@ export function ChatHeader({
 
             {/* Check for Updates & Version */}
             <div className="border-t border-[#2a3942] mt-1 pt-1">
+              {onOpenTutorial && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenTutorial();
+                    setShowMenu(false);
+                  }}
+                  className="w-full px-3 py-2 text-left text-xs text-[#e9edef] hover:bg-[#111b21] flex items-center gap-2.5 transition-colors"
+                >
+                  <BookOpen className="w-4 h-4 text-sky-400" />
+                  <span>App Guide / Tutorial</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={handleManualUpdateCheck}
