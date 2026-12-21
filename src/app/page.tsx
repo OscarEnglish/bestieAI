@@ -1301,6 +1301,32 @@ export default function BestieChatPage() {
           localStorage.setItem("bestie_active_conv_default", data.conversation.id);
         } catch {}
         setToast("Started a fresh conversation!");
+
+        // Always let Bestie AI send the first spontaneous message in the new chat
+        const newConvId = data.conversation.id as string;
+        welcomeTriggeredConvRef.current = newConvId;
+        setIsTyping(true);
+        fetch("/api/welcome-opening", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            personaId: persona?.id,
+            conversationId: newConvId,
+            userTimeZone:
+              typeof Intl !== "undefined"
+                ? Intl.DateTimeFormat().resolvedOptions().timeZone
+                : undefined,
+          }),
+        })
+          .then((r) => r.json())
+          .then((resData) => {
+            if (resData?.initiated && resData?.message) {
+              setMessages((prev) => (prev.length === 0 ? [resData.message] : prev));
+              lastActivityTimeRef.current = Date.now();
+            }
+          })
+          .catch(() => {})
+          .finally(() => setIsTyping(false));
       }
     } catch {
       setToast("Could not start new conversation");

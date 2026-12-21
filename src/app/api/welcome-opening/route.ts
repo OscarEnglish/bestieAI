@@ -7,9 +7,17 @@ import { CANDIDATE_MODELS, getGenAIClients } from "@/lib/brain/sentiment";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
+const VIBE_ANGLES = [
+  "playful and teasing like a close friend who just noticed they came online",
+  "super chill and laid-back, dropping a casual one-liner check-in",
+  "curious and energetic, asking what they're really up to right now",
+  "warm and slightly dramatic, acting like you've been waiting to gist",
+  "relaxed bestie energy, matching the time of day naturally without sounding formal",
+];
+
 /**
- * Generates and persists Bestie AI's very first opening text when a user logs into
- * an empty conversation so they are greeted warmly instead of seeing a blank screen.
+ * Generates and persists a fresh, non-rigid opening text from Bestie AI
+ * whenever a user lands in a new/empty chat (after login, after the tutorial, or New Chat).
  */
 export async function POST(req: NextRequest) {
   try {
@@ -28,7 +36,7 @@ export async function POST(req: NextRequest) {
       (typeof authUser.user_metadata?.nickname === "string" && authUser.user_metadata.nickname) ||
       null;
 
-    const { user, persona, relationship, conversation } = await getFastTurnContext(
+    const { user, persona, relationship, conversation, userMemories } = await getFastTurnContext(
       authUser.id,
       personaId,
       authUser.email,
@@ -36,7 +44,7 @@ export async function POST(req: NextRequest) {
       conversationId
     );
 
-    // Only open first if the conversation is truly empty (never spam existing chats)
+    // Only open first if this specific conversation is truly empty
     if (relationship.messages && relationship.messages.length > 0) {
       return NextResponse.json({ initiated: false });
     }
@@ -44,6 +52,7 @@ export async function POST(req: NextRequest) {
     const userNickname = relationship.user_nickname || user.username || user.name || "";
     const now = new Date();
     let timeOfDay = "day";
+    let localClock = "";
     try {
       const hourStr = new Intl.DateTimeFormat("en-US", {
         hour: "numeric",
@@ -52,7 +61,19 @@ export async function POST(req: NextRequest) {
       }).format(now);
       const h = parseInt(hourStr, 10) % 24;
       timeOfDay = h >= 5 && h < 12 ? "morning" : h >= 12 && h < 17 ? "afternoon" : h >= 17 && h < 21 ? "evening" : "night";
+      localClock = now.toLocaleTimeString("en-US", {
+        hour: "numeric",
+        minute: "2-digit",
+        hour12: true,
+        ...(userTimeZone ? { timeZone: userTimeZone } : {}),
+      });
     } catch {}
+
+    const memoryHint = (userMemories || [])
+      .slice(0, 4)
+      .map((m: { fact: string }) => `- ${m.fact}`)
+      .join("\n");
+    const randomVibe = VIBE_ANGLES[Math.floor(Math.random() * VIBE_ANGLES.length)];
 
     let openingText = "";
     const clients = getGenAIClients();
@@ -60,20 +81,25 @@ export async function POST(req: NextRequest) {
     if (clients.length > 0) {
       const systemPrompt = [
         BESTIE_SYSTEM_PROMPT,
-        `You are ${persona.name}. The user${userNickname ? ` (${userNickname})` : ""} just logged in and opened your DM for the very first time.`,
-        `Their local time of day is: ${timeOfDay}.`,
-        "Send ONE warm, natural, casual opening text (1-2 short lines max) to kick off the chat like a real bestie. Don't sound like a customer support bot or list features.",
-      ].join("\n\n");
+        `You are ${persona.name}. ${userNickname ? `The user's nickname is ${userNickname}.` : ""}`,
+        `Relationship tier: ${relationship.tier}. Local time for user: ${localClock || timeOfDay} (${timeOfDay}).`,
+        memoryHint ? `Things you know about them (optional, use subtly only if natural):\n${memoryHint}` : "",
+        `Vibe for THIS opener: ${randomVibe}.`,
+        "Send ONE fresh, spontaneous, human opening text (1-2 short lines max) to start the chat first.",
+        "NEVER sound rigid, scripted, or like customer support ('How can I assist you today?', 'Welcome to Bestie AI!'). Keep it totally natural and varied every time.",
+      ]
+        .filter(Boolean)
+        .join("\n\n");
 
       for (const model of CANDIDATE_MODELS) {
         for (const client of clients) {
           try {
             const response = await client.models.generateContent({
               model,
-              contents: "Send your first opening text to greet them:",
+              contents: "Start the conversation first with a natural text:",
               config: {
                 systemInstruction: systemPrompt,
-                temperature: 0.85,
+                temperature: 0.98,
                 maxOutputTokens: 90,
                 abortSignal: AbortSignal.timeout(8000),
               },
@@ -88,7 +114,13 @@ export async function POST(req: NextRequest) {
 
     if (!openingText) {
       const namePart = userNickname && userNickname.toLowerCase() !== "you" ? ` ${userNickname}` : "";
-      openingText = `heyy${namePart}! glad you finally pulled up 👀 how's your ${timeOfDay} going?`;
+      const fallbacks = [
+        `yo${namePart} 👀 what's the gist this ${timeOfDay}?`,
+        `heyy${namePart}, finally! what are we getting into today?`,
+        `look who showed up${namePart ? `, ${userNickname}` : ""} 😂 how's your ${timeOfDay} going?`,
+        `ayy${namePart} — talk to me, what's on your mind right now?`,
+      ];
+      openingText = fallbacks[Math.floor(Math.random() * fallbacks.length)];
     }
 
     const saved = await saveMessage({
