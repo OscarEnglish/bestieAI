@@ -177,6 +177,246 @@ export class WavVoiceRecorder {
   }
 }
 
+export interface ContinuousCallRecorderOptions {
+  onLevel?: (level: number) => void;
+  onUtteranceReady: (blob: Blob) => void;
+  speechThreshold?: number;
+  silenceMs?: number;
+  minSpeechMs?: number;
+  maxUtteranceMs?: number;
+}
+
+/**
+ * Keeps ONE MediaStream + AudioContext alive for an entire voice call.
+ * Prevents iOS Safari from freezing or re-prompting between turns, discards
+ * audio while paused (AI speaking), and auto-clips WAV utterances via VAD.
+ */
+export class ContinuousCallRecorder {
+  private stream: MediaStream | null = null;
+  private audioCtx: AudioContext | null = null;
+  private sourceNode: MediaStreamAudioSourceNode | null = null;
+  private processorNode: ScriptProcessorNode | null = null;
+  private analyserNode: AnalyserNode | null = null;
+  private silentGain: GainNode | null = null;
+  private meterRaf: number | null = null;
+
+  private chunks: Float32Array[] = [];
+  private sampleRate = 44100;
+  private capturing = false;
+  private hasSpeech = false;
+  private speechStartedAt = 0;
+  private lastSpeechAt = 0;
+  private closed = false;
+
+  private opts: Required<Omit<ContinuousCallRecorderOptions, "onLevel">> & {
+    onLevel?: (level: number) => void;
+  };
+
+  constructor(options: ContinuousCallRecorderOptions) {
+    this.opts = {
+      onLevel: options.onLevel,
+      onUtteranceReady: options.onUtteranceReady,
+      speechThreshold: options.speechThreshold ?? 0.022,
+      silenceMs: options.silenceMs ?? 950,
+      minSpeechMs: options.minSpeechMs ?? 320,
+      maxUtteranceMs: options.maxUtteranceMs ?? 12000,
+    };
+  }
+
+  async start(): Promise<void> {
+    if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+      throw new Error("Microphone recording isn't supported in this browser.");
+    }
+
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+        channelCount: 1,
+      },
+    });
+    if (this.closed) {
+      stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
+    this.stream = stream;
+
+    const AudioCtxCtor =
+      window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const ctx = new AudioCtxCtor();
+    if (ctx.state === "suspended") await ctx.resume();
+    this.audioCtx = ctx;
+    this.sampleRate = ctx.sampleRate || 44100;
+
+    const source = ctx.createMediaStreamSource(stream);
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 256;
+    analyser.smoothingTimeConstant = 0.45;
+
+    const processor = ctx.createScriptProcessor(4096, 1, 1);
+    const silentGain = ctx.createGain();
+    silentGain.gain.value = 0;
+
+    processor.onaudioprocess = (ev) => {
+      if (this.closed || !this.capturing) return;
+      const input = ev.inputBuffer.getChannelData(0);
+      if (!input || input.length === 0) return;
+
+      const copy = new Float32Array(input.length);
+      let sumSq = 0;
+      for (let i = 0; i < input.length; i++) {
+        const v = input[i];
+        copy[i] = v;
+        sumSq += v * v;
+      }
+      const rms = Math.sqrt(sumSq / input.length);
+      const now = Date.now();
+
+      if (rms >= this.opts.speechThreshold) {
+        if (!this.hasSpeech) {
+          this.hasSpeech = true;
+          this.speechStartedAt = now;
+        }
+        this.lastSpeechAt = now;
+      }
+
+      // Keep only ~0.6s pre-roll before speech starts so clips stay tiny & fast
+      this.chunks.push(copy);
+      if (!this.hasSpeech && this.chunks.length > 8) {
+        this.chunks.shift();
+      }
+
+      if (this.hasSpeech) {
+        const speechMs = this.lastSpeechAt - this.speechStartedAt;
+        const silentFor = now - this.lastSpeechAt;
+        const totalSpeechWindow = now - this.speechStartedAt;
+
+        if (
+          (silentFor >= this.opts.silenceMs && speechMs >= this.opts.minSpeechMs) ||
+          totalSpeechWindow >= this.opts.maxUtteranceMs
+        ) {
+          const blob = this.extractSegment(true);
+          if (blob) {
+            this.capturing = false;
+            this.opts.onUtteranceReady(blob);
+          }
+        }
+      }
+    };
+
+    source.connect(analyser);
+    source.connect(processor);
+    processor.connect(silentGain);
+    silentGain.connect(ctx.destination);
+
+    this.sourceNode = source;
+    this.analyserNode = analyser;
+    this.processorNode = processor;
+    this.silentGain = silentGain;
+
+    this.startLevelLoop();
+  }
+
+  setCaptureActive(active: boolean): void {
+    if (this.closed) return;
+    this.capturing = active;
+    if (active) {
+      this.chunks = [];
+      this.hasSpeech = false;
+      this.speechStartedAt = 0;
+      this.lastSpeechAt = 0;
+      if (this.audioCtx?.state === "suspended") {
+        this.audioCtx.resume().catch(() => {});
+      }
+    } else {
+      this.chunks = [];
+      this.hasSpeech = false;
+    }
+  }
+
+  flushNow(): Blob | null {
+    if (!this.hasSpeech || this.chunks.length === 0) return null;
+    const blob = this.extractSegment(false);
+    if (blob) this.capturing = false;
+    return blob;
+  }
+
+  private extractSegment(requireSpeechDuration: boolean): Blob | null {
+    const captured = this.chunks;
+    const speechMs = this.hasSpeech ? this.lastSpeechAt - this.speechStartedAt : 0;
+    this.chunks = [];
+    this.hasSpeech = false;
+    this.speechStartedAt = 0;
+    this.lastSpeechAt = 0;
+
+    if (captured.length === 0) return null;
+    if (requireSpeechDuration && speechMs < this.opts.minSpeechMs) return null;
+
+    const merged = mergeFloat32Arrays(captured);
+    if (merged.length < 1600) return null;
+    const downsampled = downsampleBuffer(merged, this.sampleRate, 16000);
+    const wavBuffer = encodePcm16Wav(downsampled, 16000);
+    return new Blob([wavBuffer], { type: "audio/wav" });
+  }
+
+  private startLevelLoop(): void {
+    if (!this.analyserNode || !this.opts.onLevel) return;
+    const data = new Uint8Array(this.analyserNode.frequencyBinCount);
+    let lastEmit = 0;
+
+    const tick = (ts: number) => {
+      if (this.closed || !this.analyserNode) return;
+      if (ts - lastEmit >= 65) {
+        lastEmit = ts;
+        if (!this.capturing) {
+          this.opts.onLevel?.(0.06);
+        } else {
+          this.analyserNode.getByteTimeDomainData(data);
+          let sumSq = 0;
+          for (let i = 0; i < data.length; i++) {
+            const centered = (data[i] - 128) / 128;
+            sumSq += centered * centered;
+          }
+          const rms = Math.sqrt(sumSq / data.length);
+          const normalized = Math.min(1, Math.max(0.06, rms * 6.0));
+          this.opts.onLevel?.(normalized);
+        }
+      }
+      this.meterRaf = requestAnimationFrame(tick);
+    };
+    this.meterRaf = requestAnimationFrame(tick);
+  }
+
+  stop(): void {
+    this.closed = true;
+    this.capturing = false;
+    if (this.meterRaf !== null) {
+      cancelAnimationFrame(this.meterRaf);
+      this.meterRaf = null;
+    }
+    try {
+      this.processorNode?.disconnect();
+      this.analyserNode?.disconnect();
+      this.sourceNode?.disconnect();
+      this.silentGain?.disconnect();
+    } catch {}
+    this.processorNode = null;
+    this.analyserNode = null;
+    this.sourceNode = null;
+    this.silentGain = null;
+    if (this.stream) {
+      this.stream.getTracks().forEach((t) => t.stop());
+      this.stream = null;
+    }
+    if (this.audioCtx) {
+      this.audioCtx.close().catch(() => {});
+      this.audioCtx = null;
+    }
+    this.chunks = [];
+  }
+}
+
 function mergeFloat32Arrays(arrays: Float32Array[]): Float32Array {
   let totalLen = 0;
   for (const a of arrays) totalLen += a.length;
