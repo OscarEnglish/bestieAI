@@ -194,12 +194,17 @@ export default function BestieChatPage() {
   const lastActivityTimeRef = useRef<number>(Date.now());
   const hasUnsentInputRef = useRef<boolean>(false);
   const proactiveSentThisIdleRef = useRef<boolean>(false);
+  const proactiveCallEscalateTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     hasUnsentInputRef.current = input.trim().length > 0;
     if (input.length > 0) {
       lastActivityTimeRef.current = Date.now();
       proactiveSentThisIdleRef.current = false;
+      if (proactiveCallEscalateTimerRef.current) {
+        clearTimeout(proactiveCallEscalateTimerRef.current);
+        proactiveCallEscalateTimerRef.current = null;
+      }
     }
   }, [input]);
 
@@ -516,6 +521,25 @@ export default function BestieChatPage() {
               setIsTyping(false);
               setMessages((prev) => [...prev, data.message]);
               lastActivityTimeRef.current = Date.now();
+              // If user stays frozen on the app for 45s after check-in with no reply, AI rings them!
+              if (proactiveCallEscalateTimerRef.current) {
+                clearTimeout(proactiveCallEscalateTimerRef.current);
+              }
+              proactiveCallEscalateTimerRef.current = setTimeout(() => {
+                proactiveCallEscalateTimerRef.current = null;
+                if (
+                  typeof document !== "undefined" &&
+                  document.visibilityState === "visible" &&
+                  !hasUnsentInputRef.current &&
+                  proactiveSentThisIdleRef.current
+                ) {
+                  setIncomingCall({
+                    id: `checkin-call-${Date.now()}`,
+                    triggerAt: Date.now(),
+                    reason: "Checking in on you since you went quiet 👀",
+                  });
+                }
+              }, 45000);
             }, 1000);
           }
         } catch (err) {
@@ -731,6 +755,10 @@ export default function BestieChatPage() {
           personaId: persona?.id,
           conversationId: activeConversationId,
           stream: isSingleStream,
+          userTimeZone:
+            typeof Intl !== "undefined"
+              ? Intl.DateTimeFormat().resolvedOptions().timeZone
+              : undefined,
           attachment:
             currentAttachments.length <= 1 && currentAttachment
               ? {

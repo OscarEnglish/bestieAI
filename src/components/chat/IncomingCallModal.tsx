@@ -32,7 +32,16 @@ export function IncomingCallModal({
     if (!open) return;
 
     let audioCtx: AudioContext | null = null;
+    const triggerVibrate = () => {
+      try {
+        if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+          navigator.vibrate([380, 180, 380]);
+        }
+      } catch {}
+    };
+
     const playRingBurst = () => {
+      triggerVibrate();
       try {
         const Ctx =
           window.AudioContext ||
@@ -42,23 +51,35 @@ export function IncomingCallModal({
         if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
 
         const now = audioCtx.currentTime;
-        const osc = audioCtx.createOscillator();
-        const gain = audioCtx.createGain();
-        osc.type = "sine";
-        osc.frequency.setValueAtTime(523.25, now); // C5
-        osc.frequency.setValueAtTime(659.25, now + 0.16); // E5
-        gain.gain.setValueAtTime(0.001, now);
-        gain.gain.exponentialRampToValueAtTime(0.08, now + 0.04);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
-        osc.connect(gain);
-        gain.connect(audioCtx.destination);
-        osc.start(now);
-        osc.stop(now + 0.44);
+        // Two warm dual-tone WhatsApp-style chime pulses per ring cycle
+        const pulses = [
+          { start: 0.0, f1: 587.33, f2: 783.99 }, // D5 + G5
+          { start: 0.28, f1: 659.25, f2: 880.0 }, // E5 + A5
+        ];
+        for (const p of pulses) {
+          const osc1 = audioCtx.createOscillator();
+          const osc2 = audioCtx.createOscillator();
+          const gain = audioCtx.createGain();
+          osc1.type = "sine";
+          osc2.type = "triangle";
+          osc1.frequency.setValueAtTime(p.f1, now + p.start);
+          osc2.frequency.setValueAtTime(p.f2, now + p.start);
+          gain.gain.setValueAtTime(0.001, now + p.start);
+          gain.gain.exponentialRampToValueAtTime(0.14, now + p.start + 0.03);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + p.start + 0.25);
+          osc1.connect(gain);
+          osc2.connect(gain);
+          gain.connect(audioCtx.destination);
+          osc1.start(now + p.start);
+          osc2.start(now + p.start);
+          osc1.stop(now + p.start + 0.26);
+          osc2.stop(now + p.start + 0.26);
+        }
       } catch {}
     };
 
     playRingBurst();
-    ringTimerRef.current = setInterval(playRingBurst, 2200);
+    ringTimerRef.current = setInterval(playRingBurst, 2000);
     missTimerRef.current = setTimeout(() => {
       onDecline("missed");
     }, 28000);
@@ -68,6 +89,11 @@ export function IncomingCallModal({
       if (missTimerRef.current) clearTimeout(missTimerRef.current);
       ringTimerRef.current = null;
       missTimerRef.current = null;
+      try {
+        if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+          navigator.vibrate(0);
+        }
+      } catch {}
       if (audioCtx) audioCtx.close().catch(() => {});
     };
   }, [open, onDecline]);

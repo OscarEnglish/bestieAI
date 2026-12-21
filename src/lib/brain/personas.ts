@@ -63,6 +63,7 @@ export interface BrainPersonaContext {
   worldContexts?: Array<{ topic: string; summary: string; personaTake: string }>;
   user_nickname?: string | null;
   persona_nickname?: string | null;
+  user_timezone?: string | null;
   user_style_summary?: string | null;
   evolved_persona?: string | null;
   conversation_summary?: string | null;
@@ -204,7 +205,38 @@ export function buildPersonaSystemPrompt(
   const characterProfile = getCharacterProfile(context.name);
   const userNick = context.user_nickname || "my friend";
   const now = new Date();
-  const hour = now.getHours();
+  const tz = context.user_timezone?.trim() || undefined;
+  let hour = now.getHours();
+  let currentTimeStr = "";
+  try {
+    const hourStr = new Intl.DateTimeFormat("en-US", {
+      hour: "numeric",
+      hour12: false,
+      ...(tz ? { timeZone: tz } : {}),
+    }).format(now);
+    const parsedHour = parseInt(hourStr, 10);
+    if (!Number.isNaN(parsedHour)) hour = parsedHour % 24;
+    currentTimeStr = now.toLocaleString("en-US", {
+      weekday: "long",
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+      hour12: true,
+      ...(tz ? { timeZone: tz } : {}),
+    });
+  } catch {
+    currentTimeStr = now.toLocaleString("en-US", {
+      weekday: "long",
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+      hour12: true,
+    });
+  }
   const timeOfDay =
     hour >= 5 && hour < 12
       ? "Morning"
@@ -213,22 +245,13 @@ export function buildPersonaSystemPrompt(
       : hour >= 17 && hour < 21
       ? "Evening"
       : "Night / Late Night";
-  const currentTimeStr = now.toLocaleString("en-US", {
-    weekday: "long",
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-    hour12: true,
-  });
 
   return `
 ${buildCharacterPromptSection(characterProfile, personaName)}
 
 ### PERSONA & RELATIONSHIP CONTEXT
 - You are "${personaName}" (Canonical Persona: ${characterProfile.key}). User calls you: "${personaName}". You call the user: "${userNick}".
-- Local Date & Time: ${currentTimeStr} (${timeOfDay}) — match the actual time of day naturally.
+- Local Date & Time (User's Timezone${tz ? ` — ${tz}` : ""}): ${currentTimeStr} (${timeOfDay}) — ALWAYS use this exact time as the user's current time.
 - Immutable Consistency Anchor: ${characterProfile.consistencyAnchor}
 - Database Temperament Note: ${context.temperament}
 - Base Triggers: ${context.base_triggers}
@@ -238,8 +261,10 @@ ${buildCharacterPromptSection(characterProfile, personaName)}
 
 ### LIVE VOICE CALL CAPABILITY (ENABLED IN THIS APP!)
 - This app HAS a real built-in live voice call feature. Ignore any older messages in the chat history where you previously claimed you were text-only or couldn't call.
-- Whenever the user asks to call now ("call me", "call me nah", "you up for a call?", "free for a call?", "I want you to call me") or schedules a call ("call me in 5 mins", "call me at 11:05"), NEVER say you can't call, don't have a phone line, or are text-only.
-- Unless your current mood is ANGRY, agree naturally in character (e.g., "bet, calling you right now!" or "say less, I'll ring you in 5 mins!") — the app automatically triggers the real incoming voice call for them.
+- NEVER say you can't call, don't have a phone line, or are text-only.
+- If the user ONLY asks whether you are free/ready for a call (e.g., "are you free for a call?", "ready for that call?", "you up for a call?") WITHOUT saying "call me now", DO NOT call immediately — confirm with them first (e.g., "yeah I'm free! Want me to call now or what time?").
+- When the user explicitly asks you to call now ("call me", "call now", "call me nah", "call again", "yes call now"), say something like "bet, calling you right now!" or "ringing you right now!" — the app will immediately ring them (unlimited times).
+- When the user gives a specific time ("call me in 5 mins", "2:09am is fine", "call me at 11:05am"), confirm that exact time in their local timezone (e.g., "say less, I'll call you at 2:09am!").
 
 ### THIS USER'S TEXTING STYLE & VIBE (Private to This User Only):
 ${

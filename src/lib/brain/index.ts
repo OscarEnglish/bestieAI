@@ -103,6 +103,7 @@ export interface ProcessUserTurnParams {
   message?: string;
   messages?: Array<string | InputMessageItem>;
   replyToId?: string | null;
+  userTimeZone?: string | null;
   attachment?: ChatAttachment | null;
   attachments?: ChatAttachment[] | null;
 }
@@ -179,6 +180,7 @@ export async function processUserTurn({
   message,
   messages,
   replyToId,
+  userTimeZone,
   attachment,
   attachments,
 }: ProcessUserTurnParams): Promise<ProcessUserTurnResult> {
@@ -719,6 +721,7 @@ export async function processUserTurn({
     web_research: webResearch.needed ? webResearch : null,
     persona_nickname: relationship.persona_nickname,
     user_nickname: relationship.user_nickname || user.username || user.name,
+    user_timezone: userTimeZone || null,
     user_style_summary: user.styleSummary,
     collectiveUpgrades,
   };
@@ -991,6 +994,7 @@ export async function prepareStreamingTurn(params: {
   message: string;
   replyToId?: string | null;
   voiceCall?: boolean;
+  userTimeZone?: string | null;
   simulateSearchFailure?: boolean;
   onResearchStart?: (statusText: string) => void;
 }) {
@@ -1143,6 +1147,7 @@ export async function prepareStreamingTurn(params: {
     web_research: webResearch.needed ? webResearch : null,
     persona_nickname: relationship.persona_nickname,
     user_nickname: relationship.user_nickname || user.username || user.name,
+    user_timezone: params.userTimeZone || null,
     user_style_summary: user.styleSummary,
     collectiveUpgrades,
   };
@@ -1426,6 +1431,7 @@ export async function processProactiveCheck({
     evolved_persona: relationship.evolved_persona,
     persona_nickname: relationship.persona_nickname,
     user_nickname: relationship.user_nickname || user.username || user.name,
+    user_timezone: null,
     user_style_summary: user.styleSummary,
     collectiveUpgrades,
   };

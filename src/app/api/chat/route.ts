@@ -36,7 +36,7 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await req.json();
-    const { action, message, messages, replyToId, personaId, conversationId, stream, voiceCall, attachment, attachments } = body;
+    const { action, message, messages, replyToId, personaId, conversationId, stream, voiceCall, userTimeZone, attachment, attachments } = body;
     const userId = authUser.id;
 
     // Handle intelligent conversation initiation during 30s inactivity
@@ -89,6 +89,7 @@ export async function POST(req: NextRequest) {
               message: trimmedMsg,
               replyToId: replyToId || null,
               voiceCall: Boolean(voiceCall),
+              userTimeZone: typeof userTimeZone === "string" ? userTimeZone : null,
               onResearchStart: (statusText) => {
                 controller.enqueue(
                   encoder.encode(
@@ -200,6 +201,7 @@ export async function POST(req: NextRequest) {
       message: hasSingle ? message.trim() : undefined,
       messages: hasMulti ? messages : undefined,
       replyToId: replyToId || null,
+      userTimeZone: typeof userTimeZone === "string" ? userTimeZone : null,
       attachment: attachment || null,
       attachments: Array.isArray(attachments) ? attachments : null,
     });
