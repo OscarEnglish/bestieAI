@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedAppUser } from "@/lib/supabase/server";
 import { getFastTurnContext, saveMessage } from "@/lib/db/queries";
 import { BESTIE_SYSTEM_PROMPT } from "@/lib/brain/bestiePrompt";
+import { normalizeCallTone } from "@/lib/voice/callTone";
 import {
   CANDIDATE_MODELS,
   getGenAIClients,
@@ -71,12 +72,14 @@ export async function POST(req: NextRequest) {
       "You are on a LIVE VOICE CALL with the user.",
       "Listen carefully to the audio clip (including Nigerian English, Nigerian Pidgin, UK/US English, slang, and casual phrasing).",
       "1) Transcribe what the user actually said into `transcript`.",
-      "2) If the audio is only silence, breathing, or background noise with no real words, set both `transcript` and `reply` to empty strings \"\".",
-      "3) Otherwise, write your spoken `reply` as their bestie: natural, reactive, 1 to 2 short spoken sentences max (~25 words), NO lists, NO markdown, NO emojis.",
-      "Return ONLY valid JSON: {\"transcript\": \"...\", \"reply\": \"...\"}",
+      "2) If the audio is only silence, breathing, or background noise with no real words, set `transcript` and `reply` to \"\", `tone` to \"neutral\", and `end_call` to false.",
+      "3) Otherwise, write your spoken `reply` as their bestie: natural, expressive (you can start with natural cues like 'Haha,', 'Hmm,', 'Ahh,', 'Omo,' when fitting), 1 to 2 short spoken sentences max (~25 words), NO lists, NO markdown, NO emojis.",
+      "4) Pick the best vocal `tone` from: \"happy\", \"laughing\", \"thinking\", \"sad\", \"angry\", \"serious\", \"neutral\".",
+      "5) Set `end_call` to true ONLY if the user clearly asks to cut/end the call, hang up, or says goodbye to end the call (in that case, give a quick natural goodbye in `reply`).",
+      "Return ONLY valid JSON: {\"transcript\": \"...\", \"reply\": \"...\", \"tone\": \"...\", \"end_call\": false}",
     ].join("\n\n");
 
-    let parsed: { transcript?: string; reply?: string } | null = null;
+    let parsed: { transcript?: string; reply?: string; tone?: string; end_call?: boolean } | null = null;
     let sawQuota = false;
     let maxRetryMs = 0;
 
@@ -138,6 +141,8 @@ export async function POST(req: NextRequest) {
 
     const transcript = typeof parsed.transcript === "string" ? parsed.transcript.trim() : "";
     const reply = typeof parsed.reply === "string" ? parsed.reply.trim() : "";
+    const tone = normalizeCallTone(parsed.tone);
+    const end_call = Boolean(parsed.end_call);
 
     if (transcript && reply) {
       await Promise.all([
@@ -163,6 +168,8 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       transcript,
       reply,
+      tone,
+      end_call,
       conversationId: conversation.id,
     });
   } catch (error: any) {

@@ -1,0 +1,126 @@
+"use client";
+
+import React, { useEffect, useRef } from "react";
+import { Phone, PhoneOff } from "lucide-react";
+import { AI_AVATARS, AiAvatarId } from "./avatars";
+
+export interface IncomingCallModalProps {
+  open: boolean;
+  personaName: string;
+  aiAvatar: AiAvatarId;
+  reason?: string | null;
+  onAccept: () => void;
+  onDecline: () => void;
+}
+
+/**
+ * WhatsApp-style incoming call screen when the AI initiates a call.
+ * Plays a gentle synthesized ringtone and auto-declines if unanswered after 28s.
+ */
+export function IncomingCallModal({
+  open,
+  personaName,
+  aiAvatar,
+  reason,
+  onAccept,
+  onDecline,
+}: IncomingCallModalProps) {
+  const ringTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const missTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+
+    let audioCtx: AudioContext | null = null;
+    const playRingBurst = () => {
+      try {
+        const Ctx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        if (!Ctx) return;
+        if (!audioCtx) audioCtx = new Ctx();
+        if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+
+        const now = audioCtx.currentTime;
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(523.25, now); // C5
+        osc.frequency.setValueAtTime(659.25, now + 0.16); // E5
+        gain.gain.setValueAtTime(0.001, now);
+        gain.gain.exponentialRampToValueAtTime(0.08, now + 0.04);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start(now);
+        osc.stop(now + 0.44);
+      } catch {}
+    };
+
+    playRingBurst();
+    ringTimerRef.current = setInterval(playRingBurst, 2200);
+    missTimerRef.current = setTimeout(() => {
+      onDecline();
+    }, 28000);
+
+    return () => {
+      if (ringTimerRef.current) clearInterval(ringTimerRef.current);
+      if (missTimerRef.current) clearTimeout(missTimerRef.current);
+      ringTimerRef.current = null;
+      missTimerRef.current = null;
+      if (audioCtx) audioCtx.close().catch(() => {});
+    };
+  }, [open, onDecline]);
+
+  if (!open) return null;
+
+  const avatarMeta = AI_AVATARS[aiAvatar] || AI_AVATARS.teddy;
+
+  return (
+    <div className="fixed inset-0 z-50 flex flex-col items-center justify-between bg-gradient-to-b from-[#0b141a] via-[#102429] to-[#081015] text-white p-8 animate-in fade-in duration-200">
+      <div className="text-center space-y-1.5 pt-8">
+        <p className="text-[11px] uppercase tracking-widest text-emerald-400 font-semibold animate-pulse">
+          Incoming Voice Call
+        </p>
+        <h2 className="text-3xl font-bold">{personaName}</h2>
+        <p className="text-xs text-zinc-400">{reason || "Bestie AI is calling you..."}</p>
+      </div>
+
+      <div className="relative flex items-center justify-center">
+        <span className="absolute w-44 h-44 rounded-full border-2 border-emerald-400/50 animate-ping" />
+        <span className="absolute w-36 h-36 rounded-full border border-emerald-300/40 animate-pulse" />
+        <div
+          className={`w-28 h-28 rounded-full bg-gradient-to-br ${avatarMeta.bg} border-4 border-white/25 shadow-2xl flex items-center justify-center text-5xl`}
+        >
+          {avatarMeta.emoji}
+        </div>
+      </div>
+
+      <div className="flex items-center gap-12 pb-10">
+        <div className="flex flex-col items-center gap-2">
+          <button
+            type="button"
+            onClick={onDecline}
+            className="w-16 h-16 rounded-full bg-red-600 hover:bg-red-500 text-white flex items-center justify-center shadow-2xl shadow-red-950/60 transition-transform active:scale-95"
+            aria-label="Decline call"
+          >
+            <PhoneOff className="w-7 h-7" />
+          </button>
+          <span className="text-xs text-zinc-300">Decline</span>
+        </div>
+
+        <div className="flex flex-col items-center gap-2">
+          <button
+            type="button"
+            onClick={onAccept}
+            className="w-16 h-16 rounded-full bg-emerald-500 hover:bg-emerald-400 text-white flex items-center justify-center shadow-2xl shadow-emerald-950/60 transition-transform active:scale-95 animate-bounce"
+            aria-label="Accept call"
+          >
+            <Phone className="w-7 h-7" />
+          </button>
+          <span className="text-xs text-emerald-300 font-medium">Accept</span>
+        </div>
+      </div>
+    </div>
+  );
+}

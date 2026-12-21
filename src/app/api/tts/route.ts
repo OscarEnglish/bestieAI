@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { EdgeTTS } from "node-edge-tts";
 import { createClient } from "@/lib/supabase/server";
 import { getTtsVoiceOption } from "@/lib/voice/voices";
+import { getToneProsody } from "@/lib/voice/callTone";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -36,11 +37,14 @@ export async function POST(req: NextRequest) {
     }
 
     const voiceOption = getTtsVoiceOption(typeof body?.voice === "string" ? body.voice : undefined);
+    const prosody = getToneProsody(typeof body?.tone === "string" ? body.tone : undefined);
 
     const tts = new EdgeTTS({
       voice: voiceOption.id,
       lang: voiceOption.lang,
       outputFormat: "audio-24khz-48kbitrate-mono-mp3",
+      rate: prosody.rate,
+      pitch: prosody.pitch,
       saveSubtitles: false,
       timeout: 8000,
     });

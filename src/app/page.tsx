@@ -7,6 +7,13 @@ import { MessageList, MessageItem } from "@/components/chat/MessageList";
 import { LockoutBanner } from "@/components/chat/LockoutBanner";
 import { QuotaBanner } from "@/components/chat/QuotaBanner";
 import { LiveCallModal } from "@/components/chat/LiveCallModal";
+import { IncomingCallModal } from "@/components/chat/IncomingCallModal";
+import {
+  detectScheduledCallFromTurn,
+  loadScheduledCall,
+  saveScheduledCall,
+  ScheduledCallPlan,
+} from "@/lib/voice/callScheduler";
 import { ChatInput, PendingAttachment } from "@/components/chat/ChatInput";
 import { CHAT_THEMES, ChatThemeId } from "@/components/chat/themes";
 import { AI_AVATARS, AiAvatarId } from "@/components/chat/avatars";
@@ -158,6 +165,10 @@ export default function BestieChatPage() {
   const [showInstallModal, setShowInstallModal] = useState(false);
   const [canAutoInstall, setCanAutoInstall] = useState(false);
   const [showLiveCall, setShowLiveCall] = useState(false);
+  const [liveCallReason, setLiveCallReason] = useState<string | null>(null);
+  const [incomingCall, setIncomingCall] = useState<ScheduledCallPlan | null>(null);
+  const [scheduledCall, setScheduledCall] = useState<ScheduledCallPlan | null>(null);
+  const lastCheckedCallMsgRef = useRef<string | null>(null);
   const [isIosDevice, setIsIosDevice] = useState(false);
   const [pushEnabled, setPushEnabled] = useState(false);
   const deferredInstallPromptRef = useRef<any>(null);
@@ -1357,6 +1368,77 @@ export default function BestieChatPage() {
 
   const activeTheme = CHAT_THEMES[themeId] || CHAT_THEMES.midnight;
 
+  // Restore any scheduled call on mount + ring when its clock time arrives while online
+  useEffect(() => {
+    const existing = loadScheduledCall();
+    if (existing) {
+      if (existing.triggerAt <= Date.now()) {
+        saveScheduledCall(null);
+        setIncomingCall(existing);
+      } else {
+        setScheduledCall(existing);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!scheduledCall) return;
+    const delay = Math.max(0, scheduledCall.triggerAt - Date.now());
+    const timer = setTimeout(() => {
+      saveScheduledCall(null);
+      setScheduledCall(null);
+      if (!showLiveCall) {
+        setIncomingCall(scheduledCall);
+      }
+    }, delay);
+    return () => clearTimeout(timer);
+  }, [scheduledCall, showLiveCall]);
+
+  // Detect new chat turns where user asks to call / schedule a call & AI agrees
+  useEffect(() => {
+    if (messages.length < 2) return;
+    const last = messages[messages.length - 1];
+    const prev = messages[messages.length - 2];
+    if (last?.role !== "assistant" || prev?.role !== "user") return;
+    const msgKey = String(last.id || `${messages.length}-${last.content.slice(0, 24)}`);
+    if (lastCheckedCallMsgRef.current === msgKey) return;
+    lastCheckedCallMsgRef.current = msgKey;
+
+    const plan = detectScheduledCallFromTurn(prev.content || "", last.content || "");
+    if (plan) {
+      saveScheduledCall(plan);
+      setScheduledCall(plan);
+    }
+  }, [messages]);
+
+  const handleDeclineIncomingCall = async () => {
+    const reason = incomingCall?.reason || "call";
+    setIncomingCall(null);
+    try {
+      const res = await fetch("/api/voice-decline", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          personaId: persona?.id,
+          conversationId: activeConversationId,
+          reason,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (typeof data?.reply === "string" && data.reply.trim()) {
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `decline-${Date.now()}`,
+            role: "assistant",
+            content: data.reply.trim(),
+            timestamp: new Date().toISOString(),
+          },
+        ]);
+      }
+    } catch {}
+  };
+
   return (
     <div
       style={viewportHeight ? { height: `${viewportHeight}px` } : undefined}
@@ -2363,14 +2445,32 @@ export default function BestieChatPage() {
           </div>
         </div>
       )}
+      <IncomingCallModal
+        open={Boolean(incomingCall)}
+        personaName={persona?.name || "AI-1"}
+        aiAvatar={aiAvatar}
+        reason={incomingCall?.reason}
+        onAccept={() => {
+          const reason = incomingCall?.reason || "Scheduled call";
+          setIncomingCall(null);
+          setLiveCallReason(reason);
+          setShowLiveCall(true);
+        }}
+        onDecline={handleDeclineIncomingCall}
+      />
+
       <LiveCallModal
         open={showLiveCall}
-        onClose={() => setShowLiveCall(false)}
+        onClose={() => {
+          setShowLiveCall(false);
+          setLiveCallReason(null);
+        }}
         personaId={persona?.id}
         personaName={persona?.name || "AI-1"}
         aiAvatar={aiAvatar}
         conversationId={activeConversationId}
         userName={userNickname}
+        initialReason={liveCallReason}
         onTurnCompleted={(userText, aiReply) => {
           const nowIso = new Date().toISOString();
           setMessages((prev) => [

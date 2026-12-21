@@ -4,6 +4,7 @@ import React, { useEffect, useRef, useState, useCallback } from "react";
 import { PhoneOff, Mic, MicOff, Volume2, VolumeX } from "lucide-react";
 import { AI_AVATARS, AiAvatarId } from "./avatars";
 import { DEFAULT_TTS_VOICE, TTS_VOICES } from "@/lib/voice/voices";
+import { CallTone, getToneProsody } from "@/lib/voice/callTone";
 import { ContinuousCallRecorder } from "@/lib/audio/wavRecorder";
 
 export interface LiveCallModalProps {
@@ -14,6 +15,7 @@ export interface LiveCallModalProps {
   aiAvatar: AiAvatarId;
   conversationId?: string | null;
   userName?: string | null;
+  initialReason?: string | null;
   onTurnCompleted?: (userText: string, aiReply: string) => void;
 }
 
@@ -76,6 +78,7 @@ export function LiveCallModal({
   aiAvatar,
   conversationId,
   userName,
+  initialReason,
   onTurnCompleted,
 }: LiveCallModalProps) {
   const [callState, setCallState] = useState<CallState>("connecting");
@@ -216,11 +219,12 @@ export function LiveCallModal({
   }, []);
 
   const speakText = useCallback(
-    async (text: string) => {
+    async (text: string, tone: CallTone = "neutral", endAfterSpeech = false) => {
       stopSpeaking();
       recorderRef.current?.setCaptureActive(false);
       const token = speechTokenRef.current;
       const cleaned = cleanTextForSpeech(text);
+      const prosody = getToneProsody(tone);
 
       const finish = () => {
         if (token !== speechTokenRef.current) return;
@@ -228,6 +232,14 @@ export function LiveCallModal({
         safetyTimerRef.current = null;
         busyRef.current = false;
         if (!openRef.current) return;
+        if (endAfterSpeech) {
+          clearTimers();
+          recorderRef.current?.stop();
+          recorderRef.current = null;
+          stopSpeaking();
+          onClose();
+          return;
+        }
         if (mutedRef.current) {
           setCallState("muted");
           return;
@@ -264,7 +276,8 @@ export function LiveCallModal({
         const v = pickBrowserVoice(meta?.lang || "en-GB");
         if (v) u.voice = v;
         u.lang = v?.lang || meta?.lang || "en-GB";
-        u.rate = 1.03;
+        u.rate = prosody.browserRate;
+        u.pitch = prosody.browserPitch;
         u.onend = finish;
         u.onerror = finish;
         armSafety(Math.min(30000, 3000 + cleaned.length * 90));
@@ -283,7 +296,7 @@ export function LiveCallModal({
         const res = await fetch("/api/tts", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text: cleaned, voice: selectedVoiceRef.current }),
+          body: JSON.stringify({ text: cleaned, voice: selectedVoiceRef.current, tone }),
           signal: controller.signal,
         });
         if (token !== speechTokenRef.current) return;
@@ -333,7 +346,7 @@ export function LiveCallModal({
         speakWithDevice();
       }
     },
-    [getPlayer, resumeCapture, stopSpeaking]
+    [clearTimers, getPlayer, onClose, resumeCapture, stopSpeaking]
   );
 
   const sendVoiceBlob = useCallback(
@@ -377,6 +390,8 @@ export function LiveCallModal({
 
         const transcript = typeof data?.transcript === "string" ? data.transcript.trim() : "";
         const reply = typeof data?.reply === "string" ? data.reply.trim() : "";
+        const tone = (typeof data?.tone === "string" ? data.tone : "neutral") as CallTone;
+        const endCallFlag = Boolean(data?.end_call);
 
         // Silence / noise clip -> quietly go right back to listening
         if (!transcript || !reply) {
@@ -389,7 +404,7 @@ export function LiveCallModal({
         setLiveCaption(transcript);
         setAiCaption(reply);
         callbacksRef.current.onTurnCompleted?.(transcript, reply);
-        await speakText(reply);
+        await speakText(reply, tone, endCallFlag);
       } catch (err: any) {
         if (err?.name === "AbortError" || turn !== turnTokenRef.current) return;
         busyRef.current = false;
@@ -444,9 +459,11 @@ export function LiveCallModal({
       .then(() => {
         if (cancelled || !openRef.current) return;
         setMicPermissionTip(false);
-        const greeting = buildGreeting(userName);
+        const greeting = initialReason
+          ? `Hey! Calling you now like we planned. What's up?`
+          : buildGreeting(userName);
         setAiCaption(greeting);
-        void speakText(greeting);
+        void speakText(greeting, "happy", false);
       })
       .catch(() => {
         if (cancelled || !openRef.current) return;
