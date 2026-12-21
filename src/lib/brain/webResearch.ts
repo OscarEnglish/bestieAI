@@ -417,13 +417,290 @@ function isSafeHttpUrl(url: string): boolean {
   }
 }
 
-function extractSalientTerms(text: string): string[] {
-  const tokens = text
+// Temporal qualifiers that signal "current/recent" intent. They stay in QUERY_STOP_WORDS so verification
+// (core_subject term matching) is unchanged, but are preserved when building live search queries.
+const TEMPORAL_QUERY_TERMS = new Set([
+  "latest", "current", "currently", "today", "recent", "recently", "now",
+]);
+
+/**
+ * Collapses dotted initialisms ("U.S.", "U.K.", "U.S.A.") into a single token ("US", "UK", "USA")
+ * without touching dotted product names such as "Next.js".
+ */
+function collapseDottedAcronyms(text: string): string {
+  return text.replace(/\b(?:[A-Za-z]\.){2,}[A-Za-z]?(?![A-Za-z0-9])/g, (m) => m.replace(/\./g, ""));
+}
+
+function extractSalientTerms(text: string, opts: { keepTemporal?: boolean } = {}): string[] {
+  const keepTemporal = Boolean(opts.keepTemporal);
+  const keepRight = keepTemporal && /\bright now\b/i.test(text);
+  const tokens = collapseDottedAcronyms(text)
     .toLowerCase()
+    .replace(/['’]s\b/g, "")
     .replace(/[^a-z0-9.+/-]+/g, " ")
     .split(/\s+/)
-    .filter((w) => w.length >= 2 && !QUERY_STOP_WORDS.has(w));
+    .map((w) => w.replace(/^[.\-/]+|[.\-/]+$/g, ""))
+    .filter(
+      (w) =>
+        w.length >= 2 &&
+        (!QUERY_STOP_WORDS.has(w) ||
+          (keepTemporal && TEMPORAL_QUERY_TERMS.has(w)) ||
+          (keepRight && w === "right"))
+    );
   return Array.from(new Set(tokens));
+}
+
+// Generic/non-identifying words that cannot serve as a standalone entity/subject anchor
+const GENERIC_NON_ANCHOR_TERMS = new Set([
+  "rate", "rates", "policy", "policies", "date", "dates", "effective", "announced", "announcement",
+  "changed", "change", "changes", "last", "latest", "current", "currently", "recent", "recently",
+  "news", "update", "updates", "report", "reports", "framework", "law", "laws", "act", "tax",
+  "taxes", "income", "personal", "transfer", "transfers", "confirmed", "official", "officially",
+  "release", "releases", "version", "stable", "public", "supported", "devices", "price", "pricing",
+  "cost", "limit", "limits", "usage", "interest", "monetary", "inflation", "bank", "central",
+  "government", "national", "federal", "state", "county", "city", "country", "market", "economy", "economic",
+  "today", "right", "now", "better", "still", "take", "effect", "takes", "took", "happened",
+  "threshold", "thresholds", "band", "bands", "club", "player", "previous", "former", "new",
+  "what", "when", "where", "which", "who", "how", "why", "does", "did", "was", "were", "are",
+  "benchmark", "approved", "approve", "signed", "sign", "borrowers", "borrower", "impact",
+  "repo", "salary", "salaries", "wage", "wages", "minimum", "maximum", "average", "median",
+  "compare", "difference", "between", "explain", "summary", "overview", "details", "status",
+  "find", "search", "check", "tell", "give", "show", "get", "know", "need", "want",
+]);
+
+// Recognized institutional, regulatory, sports, and organizational acronyms (2-5 chars).
+// Excludes generic technical abbreviations (API, SDK) and cross-jurisdiction ambiguous acronyms (MPC, VAT)
+// as well as "who" (collides with English pronoun unless uppercase "WHO").
+const RECOGNIZED_INSTITUTIONAL_ACRONYMS = new Set([
+  "us", "uk", "eu", "un", "usa", "uae",
+  "cbn", "fed", "fomc", "sec", "imf", "ecb", "boj", "rbi", "boe",
+  "nta", "firs", "nrs", "fda", "cdc", "nhs", "nba", "nfl", "ufc", "fifa", "uefa",
+  "ios",
+]);
+
+// Ambiguous short acronyms (not independently identifying when a stronger entity/country is present)
+const NON_INSTITUTIONAL_SHORT_IGNORE = new Set([
+  "ok", "no", "is", "it", "to", "in", "on", "at", "by", "or", "of", "as", "if",
+  "we", "me", "my", "he", "so", "do", "go", "up", "am", "pm", "hi", "yo",
+]);
+
+// Known lowercase entities (countries, regions, institutions, tech/products) so all-lowercase queries still anchor reliably.
+// Excludes ordinary English words ("react", "windows", "meta", "trump") to prevent false entity matching.
+const KNOWN_LOWERCASE_ENTITIES = new Set([
+  "nigeria", "nigerian", "ghana", "kenya", "south africa", "egypt", "morocco",
+  "america", "american", "britain", "british", "england", "europe", "european",
+  "china", "chinese", "india", "indian", "japan", "japanese", "germany", "france", "canada", "australia",
+  "lagos", "abuja", "london", "washington", "albany",
+  "apple", "iphone", "ipad", "ipados", "macos", "macbook", "ios", "android", "samsung",
+  "google", "gemini", "openai", "chatgpt", "anthropic", "claude", "microsoft",
+  "amazon", "aws", "tesla", "nvidia", "vercel", "supabase", "prisma", "next.js", "nextjs", "reactjs", "react.js", "python", "typescript",
+  "premier league", "champions league", "federal reserve", "central bank of nigeria", "european central bank",
+  "arsenal", "chelsea", "liverpool", "manchester united", "manchester city", "tottenham", "barcelona", "real madrid",
+  "donald trump", "tinubu", "covid", "covid-19",
+  ...Array.from(RECOGNIZED_INSTITUTIONAL_ACRONYMS),
+]);
+
+// Canonical equivalence groups: genuine aliases/synonyms of the SAME entity only.
+// Variants within a group match via OR, while distinct groups must ALL match (AND).
+const ENTITY_EQUIVALENCE_GROUPS: Array<{ members: string[]; variants: string[] }> = [
+  {
+    members: ["nigeria", "nigerian"],
+    variants: ["nigeria", "nigerian", ".ng"],
+  },
+  {
+    members: ["cbn", "central bank of nigeria"],
+    variants: ["cbn", "central bank of nigeria", "cbn.gov.ng"],
+  },
+  {
+    members: ["firs", "federal inland revenue service"],
+    variants: ["firs", "federal inland revenue service", "firs.gov.ng"],
+  },
+  {
+    members: ["nrs", "nigeria revenue service"],
+    variants: ["nrs", "nigeria revenue service", "nrs.gov.ng"],
+  },
+  {
+    members: ["ecb", "european central bank"],
+    variants: ["ecb", "european central bank"],
+  },
+  {
+    members: ["boj", "bank of japan"],
+    variants: ["boj", "bank of japan"],
+  },
+  {
+    members: ["rbi", "reserve bank of india"],
+    variants: ["rbi", "reserve bank of india"],
+  },
+  {
+    members: ["boe", "bank of england"],
+    variants: ["boe", "bank of england"],
+  },
+  {
+    members: ["fed", "federal reserve", "fomc"],
+    variants: ["fed", "federal reserve", "fomc"],
+  },
+  {
+    members: ["us", "usa", "united states", "u.s."],
+    variants: ["us", "usa", "united states", "u.s."],
+  },
+  {
+    members: ["uk", "united kingdom", "u.k.", "britain", "british", "england"],
+    variants: ["uk", "united kingdom", "u.k.", "britain", "british", "england"],
+  },
+  {
+    members: ["fda", "food and drug administration"],
+    variants: ["fda", "food and drug administration"],
+  },
+  {
+    members: ["nhs", "national health service"],
+    variants: ["nhs", "national health service"],
+  },
+  {
+    members: ["apple"],
+    variants: ["apple", "apple.com", "support.apple.com", "developer.apple.com"],
+  },
+];
+
+/**
+ * Extracts identifiable entity/geographic/institutional/product anchors from the user's original
+ * topic/query (e.g. "nigeria", "cbn", "apple", "ios", "ecb", "federal reserve", "next.js").
+ * Returns both flat `strongAnchors`/`expandedVariants` and grouped `anchorGroups` where
+ * variants of the SAME entity match via OR, while distinct entity groups must match via AND.
+ */
+export function extractRelevanceAnchors(text: string): {
+  strongAnchors: string[];
+  expandedVariants: string[];
+  anchorGroups: string[][];
+} {
+  const collapsed = collapseDottedAcronyms(text || "");
+  const normalized = collapsed.replace(/['’]s\b/g, "");
+  const strongSet = new Set<string>();
+
+  // 1. Known lowercase entities & multi-word entities (works regardless of capitalization)
+  const lowerNormalized = normalized.toLowerCase();
+  for (const entity of KNOWN_LOWERCASE_ENTITIES) {
+    if (entity.includes(" ") || entity.includes(".") || entity.includes("-")) {
+      if (lowerNormalized.includes(entity)) strongSet.add(entity);
+    } else {
+      const esc = entity.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      if (new RegExp(`\\b${esc}\\b`, "i").test(lowerNormalized)) {
+        strongSet.add(entity);
+      }
+    }
+  }
+
+  // 2. Dotted/hyphenated mixed-case names (e.g., "Next.js", "COVID-19")
+  const dottedOrHyphenated = normalized.match(/\b[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)+\b/g) || [];
+  for (const tok of dottedOrHyphenated) {
+    const low = tok.toLowerCase();
+    if (/[A-Z]/.test(tok) && !GENERIC_NON_ANCHOR_TERMS.has(low) && low.length >= 3) {
+      strongSet.add(low);
+    }
+  }
+
+  // 3. Explicit uppercase acronyms (e.g., "ECB", "BOJ", "MPR", "CBN", "WHO") anywhere in the text
+  const upperAcronyms = normalized.match(/\b[A-Z]{2,6}\b/g) || [];
+  for (const acr of upperAcronyms) {
+    const low = acr.toLowerCase();
+    if (!NON_INSTITUTIONAL_SHORT_IGNORE.has(low) && !GENERIC_NON_ANCHOR_TERMS.has(low) && !QUERY_STOP_WORDS.has(low)) {
+      strongSet.add(low);
+    }
+  }
+
+  // 4. Multi-word capitalized proper nouns (e.g., "Federal Reserve", "Albany County", "Donald Trump")
+  const multiCap = normalized.match(/\b[A-Z][a-z0-9]+(?:\s+(?:of\s+)?[A-Z][a-z0-9]+){1,3}\b/g) || [];
+  for (const phrase of multiCap) {
+    const words = phrase
+      .split(/\s+/)
+      .map((w) => w.toLowerCase())
+      .filter((w) => w.length >= 2 && !QUERY_STOP_WORDS.has(w) && !GENERIC_NON_ANCHOR_TERMS.has(w));
+    for (const w of words) {
+      strongSet.add(w);
+    }
+  }
+
+  // 5. Sentence-initial unknown proper nouns with unambiguous possessive marker (e.g., "Dangote's refinery", "Rwanda's tax")
+  // Never matches ordinary sentence starters like "Explain", "Benchmark", or "How".
+  const sentencePossessiveRegex = /(?:^|[.!?]\s+|^\s*(?:\d+[.)]|[-*•])\s+)([A-Z][a-z0-9]{2,})['’]s\b/g;
+  let pm: RegExpExecArray | null;
+  while ((pm = sentencePossessiveRegex.exec(collapsed)) !== null) {
+    const low = pm[1].toLowerCase();
+    if (!QUERY_STOP_WORDS.has(low) && !GENERIC_NON_ANCHOR_TERMS.has(low)) {
+      strongSet.add(low);
+    }
+  }
+
+  // 6. Mid-sentence single capitalized proper nouns (skip sentence-initial position to avoid "Benchmark", "Explain", etc.)
+  const capWordRegex = /\b([A-Z][a-z0-9]{2,})\b/g;
+  let cm: RegExpExecArray | null;
+  while ((cm = capWordRegex.exec(normalized)) !== null) {
+    const idx = cm.index;
+    const prefix = normalized.slice(0, idx);
+    const isSentenceStart = idx === 0 || /(?:^|[.!?]\s+|^\s*(?:\d+[.)]|[-*•])\s+)$/.test(prefix);
+    if (isSentenceStart) continue;
+    const low = cm[1].toLowerCase();
+    if (!QUERY_STOP_WORDS.has(low) && !GENERIC_NON_ANCHOR_TERMS.has(low)) {
+      strongSet.add(low);
+    }
+  }
+
+  // Preserve recognized institutional/geographic acronyms alongside 4+ char anchors;
+  // demote un-recognized ambiguous short acronyms (e.g., "mpr", "mpc", "vat", "api", "sdk") when a stronger anchor exists,
+  // and do NOT treat generic technical abbreviations ("api", "sdk") as standalone institutional anchors.
+  const GENERIC_TECH_ABBREVS = new Set(["api", "sdk"]);
+  const allStrong = Array.from(strongSet).filter((a) => !GENERIC_TECH_ABBREVS.has(a));
+  const authoritative = allStrong.filter(
+    (a) => a.length >= 4 || RECOGNIZED_INSTITUTIONAL_ACRONYMS.has(a) || (a === "who" && /\bWHO\b/.test(normalized))
+  );
+  const strongAnchors = authoritative.length > 0 ? authoritative : allStrong;
+
+  // Group synonymous/co-referential variants together; keep distinct entities in separate groups
+  const anchorGroups: string[][] = [];
+  const usedGroupIndices = new Set<number>();
+  const allExpanded = new Set<string>();
+
+  for (const a of strongAnchors) {
+    const groupIdx = ENTITY_EQUIVALENCE_GROUPS.findIndex((g) => g.members.includes(a));
+    if (groupIdx !== -1) {
+      if (!usedGroupIndices.has(groupIdx)) {
+        usedGroupIndices.add(groupIdx);
+        const variants = ENTITY_EQUIVALENCE_GROUPS[groupIdx].variants;
+        anchorGroups.push(variants);
+        variants.forEach((v) => allExpanded.add(v));
+      }
+    } else {
+      anchorGroups.push([a]);
+      allExpanded.add(a);
+    }
+  }
+
+  return {
+    strongAnchors,
+    expandedVariants: Array.from(allExpanded),
+    anchorGroups,
+  };
+}
+
+const ANAPHORIC_FOLLOWUP_REGEX =
+  /\b(when was it|when did it|when does it|what changed|how does that|how did that|how does it|how did it|what is its|what are its|is it still|did it|was it|does it|what about it|take effect|takes effect|took effect|effective date|last changed|last updated)\b/i;
+
+function isDependentFollowUpClause(clause: string): boolean {
+  const clean = clause.trim();
+  if (!clean) return true;
+  if (ANAPHORIC_FOLLOWUP_REGEX.test(clean)) {
+    const { strongAnchors } = extractRelevanceAnchors(clean);
+    // If the clause has anaphoric/dependent phrasing and introduces no new concrete entity anchor, it's dependent
+    if (strongAnchors.length === 0) return true;
+  }
+  // Starts with a question/conjunction and relies on an unresolved pronoun without introducing a new entity
+  if (
+    /^(?:and\s+)?(?:when|what|how|why|where|is|are|did|was|does|will|has|have)\b/i.test(clean) &&
+    /\b(it|its|that|this|they|them|those)\b/i.test(clean)
+  ) {
+    const { strongAnchors } = extractRelevanceAnchors(clean);
+    if (strongAnchors.length === 0) return true;
+  }
+  return false;
 }
 
 function isGeminiApiDocsQuery(text: string): boolean {
@@ -498,31 +775,66 @@ export function decomposeResearchTopics(params: {
   }
 
   // 3. Check for multiple independent question sentences separated by `?` or `;`
+  // NEVER split dependent/anaphoric follow-up sentences (e.g. "When was it last changed and when did it take effect?")
   const multiQ = raw
     .split(/(?<=\?)\s+|;\s+/)
     .map((s) => s.trim())
-    .filter((s) => s.length >= 14 && extractSalientTerms(s).length >= 3);
+    .filter((s) => s.length >= 14 && extractSalientTerms(s).length >= 2);
   if (multiQ.length >= 2) {
-    // Only split if the sentences have low keyword overlap (genuinely independent topics, not one follow-up clause)
-    const firstTerms = new Set(extractSalientTerms(multiQ[0]));
-    const secondTerms = extractSalientTerms(multiQ[1]);
-    const overlap = secondTerms.filter((t) => firstTerms.has(t)).length;
-    if (overlap <= 1) {
-      return multiQ.slice(0, 4).map((item) => ({
-        topic: item.slice(0, 120),
-        query: buildContextualSearchQuery({
-          message: item,
-          history: params.history,
-          memories: params.memories,
-        }),
-      }));
+    const hasDependentFollowUp = multiQ.slice(1).some((s) => isDependentFollowUpClause(s));
+    if (!hasDependentFollowUp) {
+      const firstTerms = new Set(extractSalientTerms(multiQ[0]));
+      const secondTerms = extractSalientTerms(multiQ[1]);
+      const overlap = secondTerms.filter((t) => firstTerms.has(t)).length;
+      const firstAnchors = extractRelevanceAnchors(multiQ[0]).strongAnchors;
+      const secondAnchors = extractRelevanceAnchors(multiQ[1]).strongAnchors;
+      // Split only when both sentences have independent anchors/subjects and low keyword overlap
+      if (overlap <= 1 && (secondAnchors.length > 0 || firstAnchors.length === 0)) {
+        return multiQ.slice(0, 4).map((item) => ({
+          topic: item.slice(0, 200),
+          query: buildContextualSearchQuery({
+            message: item,
+            history: params.history,
+            memories: params.memories,
+          }),
+        }));
+      }
     }
   }
 
-  // Default: single unified research topic
+  // 4. Check for coordinated dual-subject questions in one sentence:
+  // e.g. "What is Nigeria's MPR, and what is the current US Federal Reserve interest rate?"
+  const coordinatedClauses = raw
+    .split(/,?\s+and\s+(?=(?:what|who|when|where|which|how)\s+(?:is|are|was|were|did|does|has|have)\b)/i)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 12 && extractSalientTerms(s).length >= 2);
+  if (coordinatedClauses.length >= 2) {
+    const anyDependent = coordinatedClauses.slice(1).some((c) => isDependentFollowUpClause(c));
+    if (!anyDependent) {
+      const firstTerms = new Set(extractSalientTerms(coordinatedClauses[0]));
+      const secondTerms = extractSalientTerms(coordinatedClauses[1]);
+      const overlap = secondTerms.filter((t) => firstTerms.has(t)).length;
+      const firstAnchors = extractRelevanceAnchors(coordinatedClauses[0]).strongAnchors;
+      const secondAnchors = extractRelevanceAnchors(coordinatedClauses[1]).strongAnchors;
+      const hasDistinctAnchor =
+        secondAnchors.length > 0 && secondAnchors.some((a) => !firstAnchors.includes(a));
+      if (overlap <= 1 && hasDistinctAnchor) {
+        return coordinatedClauses.slice(0, 4).map((item) => ({
+          topic: item.slice(0, 200),
+          query: buildContextualSearchQuery({
+            message: item,
+            history: params.history,
+            memories: params.memories,
+          }),
+        }));
+      }
+    }
+  }
+
+  // Default: single unified research topic (preserve full multi-sentence meaning)
   return [
     {
-      topic: raw.slice(0, 120),
+      topic: raw.slice(0, 220),
       query: buildContextualSearchQuery({
         message: raw,
         history: params.history,
@@ -577,7 +889,10 @@ async function fetchWikipediaSearch(query: string, timeoutMs = 4000): Promise<Ve
 
 /**
  * Distills a user's question into a clean, intent-preserving search query.
- * Blends vague follow-ups with relevant context from conversation history & Phase 2 memories.
+ * - Current-message explicit subject/entity terms ALWAYS take priority.
+ * - Uses conversation history/memories ONLY to resolve genuinely ambiguous follow-ups
+ *   (e.g. "When did it take effect?" with no named entity in the current message).
+ * - Never prepends historical tokens in a way that displaces the current question.
  */
 export function buildContextualSearchQuery(params: {
   message: string;
@@ -587,37 +902,108 @@ export function buildContextualSearchQuery(params: {
   const { message, history = [], memories = [] } = params;
   const clean = message.replace(/\s+/g, " ").trim();
 
-  const isVagueFollowUp =
-    clean.length < 70 &&
-    (CONTEXTUAL_FOLLOWUP_RESEARCH_REGEX.test(clean) ||
-      /\b(it|that|them|one|those|better|recently|now)\b/i.test(clean));
+  // Strip conversational filler prefixes only — preserve temporal qualifiers ("right now", "latest", "last changed")
+  const stripped = clean
+    .replace(
+      /^(?:hey\s+|hi\s+)?(?:can you |could you |please |tell me |check |find out |find |search for |what are |what is |i want to know )/i,
+      ""
+    )
+    .replace(/[?!]+$/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  const currentAnchors = extractRelevanceAnchors(clean).strongAnchors;
+  const hasExplicitSubject = currentAnchors.length > 0;
+
+  const hasAnaphoricReference =
+    CONTEXTUAL_FOLLOWUP_RESEARCH_REGEX.test(clean) ||
+    /\b(it|its|that|them|one|those|better|recently)\b/i.test(clean);
+
+  // Only treat as a vague follow-up when the current message has NO explicit entity/subject anchor
+  // AND contains an unresolved anaphoric/follow-up reference
+  const isVagueFollowUp = !hasExplicitSubject && clean.length < 80 && hasAnaphoricReference;
 
   if (!isVagueFollowUp) {
-    // Strip conversational filler prefixes so search engines see the real intent clearly
-    const stripped = clean
-      .replace(
-        /^(?:hey\s+|hi\s+)?(?:can you |could you |please |tell me |check |find out |search for |what are |what is |i want to know )/i,
-        ""
-      )
-      .replace(/[?!]+$/g, "")
-      .trim();
-    return (stripped || clean).slice(0, 140);
+    return (stripped || clean).slice(0, 160);
   }
 
-  const recentUserContext = history
+  // Resolve genuinely ambiguous follow-up prioritizing the MOST RECENT user turn with identifiable anchors
+  const recentUserNewestFirst = history
     .filter((h) => h.role === "user")
     .slice(-3)
+    .reverse()
     .map((h) => h.content.replace(/\n?\[\[VISUAL_CONTEXT:[\s\S]*?\]\]/g, "").trim())
-    .join(" ");
+    .filter(Boolean);
 
-  const memoryContext = memories
-    .slice(0, 2)
-    .map((m) => m.fact)
-    .join(" ");
+  const recentAnyNewestFirst = history
+    .slice(-4)
+    .reverse()
+    .map((h) => h.content.replace(/\n?\[\[VISUAL_CONTEXT:[\s\S]*?\]\]/g, "").trim())
+    .filter(Boolean);
 
-  const contextTokens = extractSalientTerms(`${recentUserContext} ${memoryContext}`).slice(0, 8);
-  const combined = `${contextTokens.join(" ")} ${clean}`.replace(/\s+/g, " ").trim();
-  return combined.slice(0, 160);
+  // Prefer the most recent user turn that carries identifiable anchors (e.g. "Nigeria's CBN MPR")
+  const bestContextTurn =
+    recentUserNewestFirst.find((t) => extractRelevanceAnchors(t).strongAnchors.length > 0) ||
+    recentAnyNewestFirst.find((t) => extractRelevanceAnchors(t).strongAnchors.length > 0) ||
+    recentUserNewestFirst[0] ||
+    recentAnyNewestFirst[0] ||
+    "";
+
+  const memoryContext = bestContextTurn
+    ? ""
+    : memories
+        .slice(0, 2)
+        .map((m) => m.fact)
+        .join(" ");
+
+  // Use anchor-aware concise query builder on the context turn so conversational preambles cannot drop entities
+  const contextQuerySource = bestContextTurn || memoryContext;
+  const resolvedContextTerms = contextQuerySource
+    ? buildConciseSearchQuery(contextQuerySource, 6).split(/\s+/).filter(Boolean)
+    : [];
+  const currentTerms = extractSalientTerms(stripped || clean, { keepTemporal: true });
+  const merged = Array.from(new Set([...resolvedContextTerms, ...currentTerms]));
+  return (merged.join(" ") || stripped || clean).slice(0, 160);
+}
+
+const CONVERSATIONAL_PREAMBLE_WORDS = new Set([
+  "way", "before", "forget", "quick", "random", "question", "asking", "wondering",
+  "curious", "btw", "anyway", "actually", "honestly", "basically", "literally",
+]);
+
+/**
+ * Builds the concise search query sent to search providers without ever displacing
+ * explicit current-message entities, countries, institutions, acronyms, or temporal qualifiers.
+ */
+export function buildConciseSearchQuery(query: string, maxTerms = 8): string {
+  const terms = extractSalientTerms(query, { keepTemporal: true });
+  if (terms.length <= maxTerms) {
+    return terms.join(" ") || query;
+  }
+  // Preserve strong entity/subject anchors first, then acronyms/temporal/subject terms,
+  // pushing conversational preamble words ("way", "before", "forget", "quick", "random") to the end.
+  const { strongAnchors } = extractRelevanceAnchors(query);
+  const anchorSet = new Set(strongAnchors);
+  const uppercaseAcronyms = new Set(
+    (query.match(/\b[A-Z]{2,6}\b/g) || []).map((a) => a.toLowerCase())
+  );
+  const prioritized = [
+    ...terms.filter((t) => anchorSet.has(t)),
+    ...terms.filter((t) => !anchorSet.has(t) && uppercaseAcronyms.has(t)),
+    ...terms.filter(
+      (t) =>
+        !anchorSet.has(t) &&
+        !uppercaseAcronyms.has(t) &&
+        !CONVERSATIONAL_PREAMBLE_WORDS.has(t)
+    ),
+    ...terms.filter(
+      (t) =>
+        !anchorSet.has(t) &&
+        !uppercaseAcronyms.has(t) &&
+        CONVERSATIONAL_PREAMBLE_WORDS.has(t)
+    ),
+  ];
+  return prioritized.slice(0, maxTerms).join(" ") || query;
 }
 
 /**
@@ -1379,11 +1765,39 @@ async function fetchFlowdaSearch(
  * - Prioritizes PRIMARY official/government/institutional sources, then reputable reporting.
  * - Selects at most `FLOWDA_MAX_EXTRACT_PER_TOPIC` (2) strong candidates per topic.
  */
-function selectFlowdaCandidatesForExtraction(
+function matchesSingleVariant(haystack: string, host: string, variant: string): boolean {
+  if (variant.startsWith(".")) {
+    return host.endsWith(variant);
+  }
+  if (variant.includes(" ")) {
+    return haystack.includes(variant);
+  }
+  const escaped = variant.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`\\b${escaped}\\b`, "i").test(haystack);
+}
+
+/**
+ * Matches a source against grouped entity anchors:
+ * - Within the same entity group (e.g., Nigeria / Nigerian / CBN / Central Bank of Nigeria), OR matching applies.
+ * - Across distinct entity groups (e.g., distinct country/company/person), ALL groups must match (AND).
+ */
+function matchesRelevanceAnchor(
+  haystack: string,
+  host: string,
+  anchorGroups: string[][]
+): boolean {
+  if (anchorGroups.length === 0) return true;
+  return anchorGroups.every((group) =>
+    group.some((variant) => matchesSingleVariant(haystack, host, variant))
+  );
+}
+
+export function selectFlowdaCandidatesForExtraction(
   searchCandidates: VerifiedSource[],
   topic: string,
   query: string
 ): { selected: VerifiedSource[]; unselectedLeads: VerifiedSource[] } {
+  const { anchorGroups } = extractRelevanceAnchors(`${topic} ${query}`);
   const deduped: VerifiedSource[] = [];
   const seen = new Set<string>();
   for (const c of searchCandidates) {
@@ -1395,24 +1809,31 @@ function selectFlowdaCandidatesForExtraction(
 
   // Filter out aggregator wrappers & generic homepages before scoring
   const eligible: VerifiedSource[] = [];
-  const rejected: VerifiedSource[] = [];
+  const rejectedOnTopic: VerifiedSource[] = [];
   for (const c of deduped) {
+    const haystack = `${c.title} ${c.snippet} ${c.url}`.toLowerCase();
+    const host = extractDomain(c.url);
+    const passesAnchor =
+      anchorGroups.length === 0 || matchesRelevanceAnchor(haystack, host, anchorGroups);
+
     if (isAggregatorWrapperUrl(c.url)) {
-      rejected.push(c);
+      if (passesAnchor) rejectedOnTopic.push(c);
       continue;
     }
     const portalCheck = isGenericHomepageOrPortalUrl(c.url, c.title, c.snippet);
     if (portalCheck.isGeneric) {
-      rejected.push({
-        ...c,
-        leadReason: portalCheck.reason || "Generic homepage/portal — skipped for extraction",
-      });
+      if (passesAnchor) {
+        rejectedOnTopic.push({
+          ...c,
+          leadReason: portalCheck.reason || "Generic homepage/portal — skipped for extraction",
+        });
+      }
       continue;
     }
     eligible.push(c);
   }
 
-  // Apply existing relevance & authority scoring
+  // Apply existing relevance & authority scoring (drops off-entity & off-topic sources completely)
   const scored = scoreAndFilterSources(eligible, topic, query);
 
   // Prioritize PRIMARY -> SECONDARY_REPUTABLE_DOMAINS -> other non-Wikipedia -> relevanceScore -> resultPosition
@@ -1439,7 +1860,7 @@ function selectFlowdaCandidatesForExtraction(
       ...s,
       leadReason: "Search result not selected for extraction (unverified lead only)",
     })),
-    ...rejected.filter((r) => !selectedUrls.has(r.url)),
+    ...rejectedOnTopic.filter((r) => !selectedUrls.has(r.url)),
   ];
 
   return { selected, unselectedLeads };
@@ -1903,12 +2324,13 @@ async function fetchDuckDuckGoLite(query: string, timeoutMs = 4500): Promise<Ver
  * Scores every candidate source for topical relevance, domain authority, and off-topic noise,
  * rejecting irrelevant results so unrelated articles are never shown or cited.
  */
-function scoreAndFilterSources(
+export function scoreAndFilterSources(
   candidates: VerifiedSource[],
   rawMessage: string,
   query: string
 ): VerifiedSource[] {
   const queryTerms = extractSalientTerms(`${rawMessage} ${query}`);
+  const { anchorGroups } = extractRelevanceAnchors(`${rawMessage} ${query}`);
   const lowerQuery = `${rawMessage} ${query}`.toLowerCase();
   const isDevApiRequest = isDeveloperDocsQuery(lowerQuery);
   const isGeminiApiRequest = isGeminiApiDocsQuery(lowerQuery);
@@ -1936,6 +2358,15 @@ function scoreAndFilterSources(
     }
 
     const haystack = `${src.title} ${src.snippet} ${src.url}`.toLowerCase();
+    const host = extractDomain(src.url);
+
+    // Entity/Subject relevance anchor gate:
+    // When the question specifies an identifiable country, institution, or named entity (e.g. Nigeria/CBN),
+    // reject clearly off-entity results (e.g. Minnesota Public Radio on "MPR" or Albany County COVID)
+    // before extraction and verification.
+    if (anchorGroups.length > 0 && !matchesRelevanceAnchor(haystack, host, anchorGroups)) {
+      continue;
+    }
 
     // Reject off-topic noise articles unless the user explicitly asked about them
     let isOffTopicNoise = false;
@@ -1959,7 +2390,6 @@ function scoreAndFilterSources(
     let score = titleHits * 14 + bodyHits * 8 + overlapRatio * 20;
 
     // Domain authority & primary-source prioritization
-    const host = extractDomain(src.url);
     const resolved = src.urlResolved ?? !isAggregatorWrapperUrl(src.url);
     const tier = classifySourceTier(src.url, src.provider, resolved);
     const homepageCheck = isGenericHomepageOrPortalUrl(src.url, src.title, src.snippet);
@@ -2753,7 +3183,7 @@ async function researchSingleTopic(topicItem: {
   // Stage 2A (Search-First): Concise query -> ONE Flowda Search request per topic (`extract_content: false`, max 3 results, 7s timeout)
   // Plus direct official Gemini docs when the topic is a Gemini API docs query.
   const conciseTerms = extractSalientTerms(query);
-  const conciseQuery = conciseTerms.slice(0, 6).join(" ") || query;
+  const conciseQuery = buildConciseSearchQuery(query, 8);
   const flowdaQuery = geminiApiDocsQuery ? `site:ai.google.dev ${conciseQuery}` : conciseQuery;
   const officialDocQuery =
     needsOfficialPrimary && conciseTerms.length <= 5 && !/\b(official|release|act|communiqu|policy)\b/i.test(conciseQuery)
