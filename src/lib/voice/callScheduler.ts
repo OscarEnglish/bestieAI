@@ -24,9 +24,10 @@ export function detectScheduledCallFromTurn(
     return null;
   }
 
-  const mentionsCall = /\b(call me|give me a call|ring me|hop on a call|free for a call|voice call|let'?s call|call now)\b/.test(
-    u
-  );
+  const mentionsCall =
+    /\b(call me|give me a call|ring me|hop on a call|free for a call|up for a call|ready for a call|wanna call|want to call|can we call|voice call|let'?s call|call now|talk on the phone)\b/.test(
+      u
+    );
   if (!mentionsCall) return null;
 
   // 1) Relative delay: "in 5 mins", "in 2 minutes", "in 30 secs"
@@ -75,9 +76,9 @@ export function detectScheduledCallFromTurn(
     }
   }
 
-  // 3) Immediate call request ("call me now", "free for a call?") when AI agrees
+  // 3) Immediate call request ("call me now", "you up for a call?") when AI agrees
   const aiAgreed =
-    /\b(yes|yeah|yh|sure|alright|bet|okay|ok|i'?m free|always free|calling|ringing|pick up|answer|let'?s go|say less|on it)\b/.test(
+    /\b(yes|yess+|yeah|yh|sure|alright|bet|okay|ok|i'?m free|always free|i'?m down|down for|let'?s do it|for sure|calling|ringing|pick up|answer|let'?s go|say less|on it)\b/.test(
       a
     );
   if (aiAgreed) {
