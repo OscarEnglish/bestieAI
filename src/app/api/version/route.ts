@@ -21,6 +21,7 @@ export async function GET(req: NextRequest) {
     const checks: Array<{
       model: string;
       keyIndex: number;
+      fingerprint: string;
       ok: boolean;
       latencyMs: number;
       status?: number | string;
@@ -29,6 +30,8 @@ export async function GET(req: NextRequest) {
 
     for (const model of CANDIDATE_MODELS) {
       for (let i = 0; i < clients.length; i++) {
+        const rawKey = keys[i] || "";
+        const fingerprint = rawKey.length >= 4 ? `...${rawKey.slice(-4)}` : "...";
         const t0 = Date.now();
         try {
           const r = await clients[i].models.generateContent({
@@ -39,17 +42,23 @@ export async function GET(req: NextRequest) {
           checks.push({
             model,
             keyIndex: i + 1,
+            fingerprint,
             ok: Boolean(r.text?.trim()),
             latencyMs: Date.now() - t0,
           });
         } catch (e: any) {
+          const safeError = String(e?.message || "unknown")
+            .replace(/AIza[0-9A-Za-z_-]{10,}/g, "[redacted-key]")
+            .replace(/Bearer\s+[0-9A-Za-z._-]+/gi, "Bearer [redacted]")
+            .slice(0, 140);
           checks.push({
             model,
             keyIndex: i + 1,
+            fingerprint,
             ok: false,
             latencyMs: Date.now() - t0,
             status: e?.status || e?.code || e?.name || "ERR",
-            error: String(e?.message || "unknown").slice(0, 140),
+            error: safeError,
           });
         }
       }
