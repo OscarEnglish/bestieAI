@@ -1,5 +1,5 @@
-export const APP_VERSION = "2.0.0";
+export const APP_VERSION = "2.1.0";
 export const APP_NAME = "Bestie AI";
 export const APP_BRAND = "Osen Labs";
 export const RELEASE_NOTES =
-  "Added an interactive 5-step App Guide / Tutorial walkthrough (auto-shown once + reopenable from the menu) and AI now sends the very first opening text automatically when you log in.";
+  "Upgraded the App Guide to a live interactive spotlight walkthrough that highlights & points to each real button/input so you can test it live, then launches a fresh new chat when finished.";

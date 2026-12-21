@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import {
   Sparkles,
   MessageSquareText,
@@ -16,157 +16,271 @@ export interface OnboardingTourModalProps {
   open: boolean;
   personaName: string;
   onClose: () => void;
+  onComplete?: () => void;
 }
 
-const TOUR_STEPS = [
+interface TourStep {
+  target: string;
+  placement: "top" | "bottom";
+  icon: React.ComponentType<{ className?: string }>;
+  badge: string;
+  title: string;
+  body: string;
+  tryHint: string;
+}
+
+const TOUR_STEPS: TourStep[] = [
   {
+    target: "header-profile",
+    placement: "bottom",
     icon: Sparkles,
     badge: "Step 1 of 5",
-    title: "Meet Your Bestie AI",
-    body: "This isn't a stiff Q&A bot. Your Bestie learns your texting vibe, remembers important details about you, and grows closer as you chat.",
-    tip: "Tip: Ask anything, gist casually, or paste school/work tasks when you need serious help.",
-    accent: "from-emerald-500/20 to-teal-500/10 border-emerald-500/30 text-emerald-300",
+    title: "Meet Your Bestie",
+    body: "See your Bestie's live status & friendship tier right here. The more you chat, the closer your bond gets.",
+    tryHint: "You can switch personas anytime using the small dropdown next to their name.",
   },
   {
+    target: "chat-input",
+    placement: "top",
     icon: MessageSquareText,
     badge: "Step 2 of 5",
-    title: "Text Just Like WhatsApp",
-    body: "Swipe any message to quote-reply, tap Copy or Edit, react with emojis, and style your words with *bold*, _italic_, or ~strikethrough~.",
-    tip: "Tip: Highlight words inside the typing box to pop up the quick B / I / S formatting bar.",
-    accent: "from-sky-500/20 to-cyan-500/10 border-sky-500/30 text-sky-300",
+    title: "Type & Format Like WhatsApp",
+    body: "Try typing right now! Use *bold*, _italic_, or ~strike~ — or highlight any word to pop up the quick B / I / S bar.",
+    tryHint: "Go ahead and type something in the box below to test it live, then tap Next.",
   },
   {
+    target: "media-voice-tools",
+    placement: "top",
     icon: Mic,
     badge: "Step 3 of 5",
     title: "Voice Notes, Photos & Files",
-    body: "Tap the mic icon to drop real voice notes, or tap the paperclip to send up to 4 photos, PDFs, or videos at once.",
-    tip: "Tip: You can also delete uploaded photos from your chat anytime.",
-    accent: "from-violet-500/20 to-purple-500/10 border-violet-500/30 text-violet-300",
+    body: "Tap the paperclip to send up to 4 photos, PDFs, or videos, or tap the mic to record a real voice note.",
+    tryHint: "You can test tapping either icon right now — the guide stays out of your way.",
   },
   {
+    target: "live-call-btn",
+    placement: "bottom",
     icon: Phone,
     badge: "Step 4 of 5",
     title: "Live Voice Calls",
-    body: "Tap the green Phone icon at the top to call anytime with natural UK, Nigerian, or US voices. You can even text 'call me in 5 mins' and Bestie will ring you!",
-    tip: "Tip: During a call, tap the glowing orb to send immediately or interrupt, and say 'cut the call' when done.",
-    accent: "from-emerald-500/20 to-green-500/10 border-emerald-400/35 text-emerald-300",
+    body: "Tap this green Phone button anytime for a live voice call with natural UK, Nigerian, or US voices — or text 'call me in 5 mins'!",
+    tryHint: "During a call, tap the glowing orb to send/interrupt, and say 'cut the call' to hang up.",
   },
   {
+    target: "menu-btn",
+    placement: "bottom",
     icon: SlidersHorizontal,
     badge: "Step 5 of 5",
-    title: "Personalize Everything",
-    body: "Tap the ⋮ menu at the top right to pick chat themes, set your own gallery wallpaper, view or delete what Bestie remembers, and check for app updates.",
-    tip: "Tip: You can reopen this guide anytime from ⋮ → App Guide / Tutorial.",
-    accent: "from-amber-500/20 to-orange-500/10 border-amber-500/30 text-amber-300",
+    title: "Themes, Wallpaper & Guide",
+    body: "Tap ⋮ to customize themes, set a gallery wallpaper, view/delete what Bestie remembers, or reopen this guide anytime.",
+    tryHint: "Tap 'Start New Chat' below to finish the tour and launch a fresh conversation!",
   },
 ];
 
 export const TOUR_STORAGE_KEY = "bestie_tour_completed_v1";
 
-export function OnboardingTourModal({ open, personaName, onClose }: OnboardingTourModalProps) {
+interface RectBox {
+  top: number;
+  left: number;
+  width: number;
+  height: number;
+}
+
+export function OnboardingTourModal({
+  open,
+  personaName,
+  onClose,
+  onComplete,
+}: OnboardingTourModalProps) {
   const [stepIndex, setStepIndex] = useState(0);
+  const [targetRect, setTargetRect] = useState<RectBox | null>(null);
+
+  const current = TOUR_STEPS[stepIndex] || TOUR_STEPS[0];
+
+  const measureTarget = useCallback(() => {
+    if (!open || typeof document === "undefined") return;
+    const el = document.querySelector(`[data-tour="${current.target}"]`) as HTMLElement | null;
+    if (!el) {
+      setTargetRect(null);
+      return;
+    }
+    const r = el.getBoundingClientRect();
+    setTargetRect({ top: r.top, left: r.left, width: r.width, height: r.height });
+  }, [open, current.target]);
+
+  useEffect(() => {
+    if (!open) return;
+    measureTarget();
+    const t = setTimeout(measureTarget, 120);
+    window.addEventListener("resize", measureTarget);
+    window.addEventListener("scroll", measureTarget, true);
+    return () => {
+      clearTimeout(t);
+      window.removeEventListener("resize", measureTarget);
+      window.removeEventListener("scroll", measureTarget, true);
+    };
+  }, [open, stepIndex, measureTarget]);
 
   if (!open) return null;
 
-  const current = TOUR_STEPS[stepIndex] || TOUR_STEPS[0];
   const Icon = current.icon;
   const isFirst = stepIndex === 0;
   const isLast = stepIndex === TOUR_STEPS.length - 1;
 
-  const finishTour = () => {
+  const markSeen = () => {
     try {
       localStorage.setItem(TOUR_STORAGE_KEY, "1");
     } catch {}
     setStepIndex(0);
+  };
+
+  const handleSkip = () => {
+    markSeen();
     onClose();
   };
 
+  const handleComplete = () => {
+    markSeen();
+    if (onComplete) {
+      onComplete();
+    } else {
+      onClose();
+    }
+  };
+
+  // Compute non-blocking floating card position directly above/below the highlighted UI element
+  const cardWidth = typeof window !== "undefined" ? Math.min(340, window.innerWidth - 24) : 340;
+  let cardLeft = typeof window !== "undefined" ? (window.innerWidth - cardWidth) / 2 : 12;
+  let cardTop: number | undefined;
+  let cardBottom: number | undefined;
+  let arrowLeftPct = 50;
+
+  if (targetRect && typeof window !== "undefined") {
+    const centerX = targetRect.left + targetRect.width / 2;
+    cardLeft = Math.max(12, Math.min(window.innerWidth - cardWidth - 12, centerX - cardWidth / 2));
+    arrowLeftPct = Math.max(10, Math.min(90, ((centerX - cardLeft) / cardWidth) * 100));
+    if (current.placement === "bottom") {
+      cardTop = Math.min(window.innerHeight - 280, targetRect.top + targetRect.height + 16);
+    } else {
+      cardBottom = Math.min(window.innerHeight - 280, window.innerHeight - targetRect.top + 16);
+    }
+  } else {
+    cardTop = 88;
+  }
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 animate-in fade-in duration-200">
-      <div className="w-full max-w-sm bg-[#111b21] border border-white/15 rounded-3xl p-5 shadow-2xl space-y-5 relative">
-        {/* Close / Skip */}
-        <button
-          type="button"
-          onClick={finishTour}
-          aria-label="Skip tutorial"
-          className="absolute top-4 right-4 p-1.5 rounded-full text-zinc-400 hover:text-white hover:bg-white/10 transition-colors"
-        >
-          <X className="w-4 h-4" />
-        </button>
+    <div className="fixed inset-0 z-40 pointer-events-none">
+      {/* Live Spotlight Ring around the real interactive button/input (never blocks clicks/typing!) */}
+      {targetRect && (
+        <div
+          style={{
+            top: targetRect.top - 5,
+            left: targetRect.left - 5,
+            width: targetRect.width + 10,
+            height: targetRect.height + 10,
+          }}
+          className="fixed rounded-2xl border-2 border-emerald-400 shadow-[0_0_0_4px_rgba(16,185,129,0.22),0_0_24px_rgba(16,185,129,0.55)] animate-pulse pointer-events-none transition-all duration-300"
+        />
+      )}
 
-        {/* Icon + Step Badge */}
-        <div className="flex flex-col items-center text-center pt-2 space-y-3">
+      {/* Floating Directional Coach-Mark Card */}
+      <div
+        style={{
+          width: `${cardWidth}px`,
+          left: `${cardLeft}px`,
+          ...(cardTop !== undefined ? { top: `${cardTop}px` } : {}),
+          ...(cardBottom !== undefined ? { bottom: `${cardBottom}px` } : {}),
+        }}
+        className="fixed pointer-events-auto bg-[#111b21]/95 backdrop-blur-md border border-emerald-400/45 rounded-2xl p-4 shadow-2xl space-y-3 transition-all duration-300"
+      >
+        {/* Pointer Arrow pointing directly at the highlighted element */}
+        {targetRect && (
           <div
-            className={`w-14 h-14 rounded-2xl bg-gradient-to-br border flex items-center justify-center shadow-lg ${current.accent}`}
+            style={{ left: `${arrowLeftPct}%` }}
+            className={`absolute -translate-x-1/2 w-3.5 h-3.5 rotate-45 bg-[#111b21] border-emerald-400/45 ${
+              current.placement === "bottom"
+                ? "-top-2 border-l border-t"
+                : "-bottom-2 border-r border-b"
+            }`}
+          />
+        )}
+
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-xl bg-emerald-500/15 border border-emerald-400/35 text-emerald-300 flex items-center justify-center shrink-0">
+              <Icon className="w-4 h-4" />
+            </div>
+            <div>
+              <p className="text-[10px] font-semibold uppercase tracking-widest text-emerald-400">
+                {current.badge}
+              </p>
+              <h3 className="text-sm font-bold text-white leading-tight">
+                {stepIndex === 0 ? `Meet ${personaName}` : current.title}
+              </h3>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleSkip}
+            aria-label="Close tutorial"
+            className="p-1 rounded-full text-zinc-400 hover:text-white hover:bg-white/10"
           >
-            <Icon className="w-7 h-7" />
-          </div>
-          <span className="text-[11px] font-semibold uppercase tracking-widest text-emerald-400">
-            {current.badge}
-          </span>
-          <h3 className="text-lg font-bold text-white leading-snug">
-            {stepIndex === 0 ? `Meet ${personaName}` : current.title}
-          </h3>
-          <p className="text-xs text-zinc-300 leading-relaxed">{current.body}</p>
-          <div className="w-full rounded-2xl bg-black/30 border border-white/10 px-3.5 py-2.5 text-[11px] text-emerald-200/90 text-left leading-relaxed">
-            {current.tip}
-          </div>
+            <X className="w-4 h-4" />
+          </button>
         </div>
 
-        {/* Step Dots */}
-        <div className="flex items-center justify-center gap-1.5">
-          {TOUR_STEPS.map((_, idx) => (
-            <button
-              key={idx}
-              type="button"
-              onClick={() => setStepIndex(idx)}
-              aria-label={`Go to step ${idx + 1}`}
-              className={`h-1.5 rounded-full transition-all ${
-                idx === stepIndex ? "w-6 bg-emerald-400" : "w-1.5 bg-white/20 hover:bg-white/40"
-              }`}
-            />
-          ))}
-        </div>
+        <p className="text-xs text-zinc-200 leading-relaxed">{current.body}</p>
+        <p className="text-[11px] text-emerald-300/90 bg-black/30 border border-white/10 rounded-xl px-2.5 py-1.5 leading-snug">
+          {current.tryHint}
+        </p>
 
-        {/* Controls */}
-        <div className="flex items-center justify-between gap-2 pt-1">
-          {isFirst ? (
-            <button
-              type="button"
-              onClick={finishTour}
-              className="px-3 py-2 rounded-xl text-xs font-medium text-zinc-400 hover:text-white"
-            >
-              Skip
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setStepIndex((s) => Math.max(0, s - 1))}
-              className="inline-flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-medium text-zinc-300 hover:text-white hover:bg-white/5"
-            >
-              <ChevronLeft className="w-4 h-4" />
-              <span>Back</span>
-            </button>
-          )}
+        {/* Step Dots + Controls */}
+        <div className="flex items-center justify-between gap-2 pt-0.5">
+          <div className="flex items-center gap-1">
+            {TOUR_STEPS.map((_, idx) => (
+              <button
+                key={idx}
+                type="button"
+                onClick={() => setStepIndex(idx)}
+                aria-label={`Step ${idx + 1}`}
+                className={`h-1.5 rounded-full transition-all ${
+                  idx === stepIndex ? "w-5 bg-emerald-400" : "w-1.5 bg-white/20"
+                }`}
+              />
+            ))}
+          </div>
 
-          {isLast ? (
-            <button
-              type="button"
-              onClick={finishTour}
-              className="flex-1 py-2.5 px-4 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-xs font-bold text-white shadow-lg"
-            >
-              Start Chatting
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setStepIndex((s) => Math.min(TOUR_STEPS.length - 1, s + 1))}
-              className="inline-flex items-center justify-center gap-1 flex-1 py-2.5 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white shadow-lg"
-            >
-              <span>Next</span>
-              <ChevronRight className="w-4 h-4" />
-            </button>
-          )}
+          <div className="flex items-center gap-1.5">
+            {!isFirst && (
+              <button
+                type="button"
+                onClick={() => setStepIndex((s) => Math.max(0, s - 1))}
+                className="inline-flex items-center gap-0.5 px-2.5 py-1.5 rounded-xl text-xs text-zinc-300 hover:text-white hover:bg-white/10"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+                <span>Back</span>
+              </button>
+            )}
+            {isLast ? (
+              <button
+                type="button"
+                onClick={handleComplete}
+                className="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-xs font-bold text-white shadow-md"
+              >
+                Start New Chat
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setStepIndex((s) => Math.min(TOUR_STEPS.length - 1, s + 1))}
+                className="inline-flex items-center gap-0.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white shadow-md"
+              >
+                <span>Next</span>
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
         </div>
       </div>
     </div>

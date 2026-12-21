@@ -177,7 +177,7 @@ export function ChatHeader({
       className={`min-h-[3.5rem] pb-2 px-4 ${theme.barBg} border-b border-white/10 flex items-center justify-between z-20 shrink-0 transition-colors duration-500`}
     >
       {/* Left: Avatar, Name & Status */}
-      <div className="flex items-center gap-3">
+      <div data-tour="header-profile" className="flex items-center gap-3 rounded-xl">
         <div className="relative">
           <div
             className={`w-10 h-10 rounded-full flex items-center justify-center text-lg shadow-md transition-colors ${
@@ -257,6 +257,7 @@ export function ChatHeader({
         {onStartCall && (
           <button
             type="button"
+            data-tour="live-call-btn"
             onClick={onStartCall}
             title="Start Live Voice Call"
             aria-label="Start Live Voice Call"
@@ -302,6 +303,7 @@ export function ChatHeader({
 
         {/* More Menu Toggle */}
         <button
+          data-tour="menu-btn"
           onClick={() => setShowMenu((prev) => !prev)}
           className="p-2 rounded-full text-[#aebac1] hover:text-[#e9edef] hover:bg-[#374248] transition-colors"
           title="Settings & Tools"

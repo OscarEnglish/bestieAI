@@ -2558,6 +2558,10 @@ export default function BestieChatPage() {
         open={showTutorialModal}
         personaName={personaNickname || persona?.name || "Bestie AI"}
         onClose={() => setShowTutorialModal(false)}
+        onComplete={() => {
+          setShowTutorialModal(false);
+          void handleCreateNewConversation();
+        }}
       />
 
       <IncomingCallModal

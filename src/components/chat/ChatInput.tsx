@@ -766,6 +766,7 @@ export function ChatInput({
             {/* Text Area */}
             <textarea
               ref={inputRef}
+              data-tour="chat-input"
               rows={1}
               disabled={isQuotaExhausted}
               value={input}
@@ -793,7 +794,7 @@ export function ChatInput({
             />
 
             {!editingMessage && (
-              <>
+              <div data-tour="media-voice-tools" className="flex items-center shrink-0 rounded-full">
                 {/* Media Attachment Button (Supports up to 4 images at once) */}
                 <input
                   ref={fileInputRef}
@@ -823,7 +824,7 @@ export function ChatInput({
                 >
                   <Mic className="w-4 h-4" />
                 </button>
-              </>
+              </div>
             )}
 
             {/* Send / Save Edit Button */}
