@@ -7,10 +7,10 @@ import {
 } from "@/lib/db/queries";
 import { prisma } from "@/lib/db/client";
 import { runCollectiveSelfUpgrade, syncUpgradesToGitHub } from "@/lib/brain/selfUpgrade";
+import { isAuthorizedAdminEmail } from "@/lib/security/authGuards";
 
 function isAdminUser(email?: string | null) {
-  const adminEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase();
-  return !adminEmail || email?.toLowerCase() === adminEmail;
+  return isAuthorizedAdminEmail(email);
 }
 
 export async function GET() {

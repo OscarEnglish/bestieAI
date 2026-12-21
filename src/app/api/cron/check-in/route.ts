@@ -3,6 +3,7 @@ import { prisma } from "@/lib/db/client";
 import { saveMessage } from "@/lib/db/queries";
 import { sendPushToUser, isPushConfigured } from "@/lib/push";
 import { getGenAIClient, CANDIDATE_MODELS } from "@/lib/brain/sentiment";
+import { evaluateCronAuthorization } from "@/lib/security/authGuards";
 
 /**
  * Scheduled Vercel Cron Job (runs every 6 hours)
@@ -11,12 +12,9 @@ import { getGenAIClient, CANDIDATE_MODELS } from "@/lib/brain/sentiment";
  */
 export async function GET(req: NextRequest) {
   try {
-    const cronSecret = process.env.CRON_SECRET;
-    if (cronSecret) {
-      const authHeader = req.headers.get("authorization");
-      if (authHeader !== `Bearer ${cronSecret}`) {
-        return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-      }
+    const cronAuth = evaluateCronAuthorization(req.headers.get("authorization"));
+    if (!cronAuth.ok) {
+      return NextResponse.json({ error: cronAuth.error }, { status: cronAuth.status });
     }
 
     if (!isPushConfigured()) {

@@ -1,10 +1,11 @@
 import { NextResponse } from "next/server";
 import { getAdminTelemetryData } from "@/lib/db/queries";
 import { getAuthenticatedAppUser } from "@/lib/supabase/server";
+import { isAuthorizedAdminEmail } from "@/lib/security/authGuards";
 
 /**
  * Sector 3 — API Gateways: Admin Telemetry Endpoint
- * Restricted to authenticated user (and ADMIN_EMAIL if configured).
+ * Restricted to authenticated administrator (fails closed if ADMIN_EMAIL is unset).
  */
 export async function GET() {
   try {
@@ -13,8 +14,7 @@ export async function GET() {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    const adminEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase();
-    if (adminEmail && authUser.email?.toLowerCase() !== adminEmail) {
+    if (!isAuthorizedAdminEmail(authUser.email)) {
       return NextResponse.json({ error: "Forbidden: Admin access only" }, { status: 403 });
     }
 

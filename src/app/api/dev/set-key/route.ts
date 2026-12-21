@@ -1,9 +1,22 @@
 import { NextRequest, NextResponse } from "next/server";
 import fs from "fs";
 import path from "path";
+import { evaluateAdminAccess, isLocalDevEnvironment } from "@/lib/security/authGuards";
 
 export async function POST(req: NextRequest) {
   try {
+    if (!isLocalDevEnvironment()) {
+      return NextResponse.json(
+        { error: "Forbidden: Development key endpoint is disabled outside local development." },
+        { status: 403 }
+      );
+    }
+
+    const adminCheck = await evaluateAdminAccess();
+    if (!adminCheck.ok) {
+      return NextResponse.json({ error: adminCheck.error }, { status: adminCheck.status });
+    }
+
     const { apiKey } = await req.json();
 
     if (!apiKey || typeof apiKey !== "string" || !apiKey.trim()) {

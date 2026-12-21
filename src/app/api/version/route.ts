@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { APP_VERSION, APP_NAME, APP_BRAND, RELEASE_NOTES } from "@/lib/version";
 import { CANDIDATE_MODELS, getGeminiApiKeys, getGenAIClients } from "@/lib/brain/sentiment";
+import { evaluateAdminAccess } from "@/lib/security/authGuards";
 
 export const dynamic = "force-dynamic";
 
@@ -9,6 +10,11 @@ export async function GET(req: NextRequest) {
 
   let diag: Record<string, any> | undefined;
   if (wantDiag) {
+    const adminCheck = await evaluateAdminAccess();
+    if (!adminCheck.ok) {
+      return NextResponse.json({ error: adminCheck.error }, { status: adminCheck.status });
+    }
+
     const keys = getGeminiApiKeys();
     const envNamesPresent = [
       "GEMINI_API_KEYS",
