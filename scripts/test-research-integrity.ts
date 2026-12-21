@@ -6,6 +6,10 @@ import {
   extractRelevanceAnchors,
   scoreAndFilterSources,
   selectFlowdaCandidatesForExtraction,
+  buildResearchPromptBlock,
+  extractRequestedFactSlots,
+  partitionAndVerifyTopicSources,
+  TopicResearchOutcome,
   VerifiedSource,
 } from "../src/lib/brain/webResearch";
 
@@ -608,6 +612,599 @@ runTest("MPR Regression 3 — CBN financial headline passes without repeating 'N
   assert.equal(scored.some((s) => s.domain === "nairametrics.com"), true, "Nairametrics CBN article should pass");
   assert.equal(scored.some((s) => s.domain === "en.wikipedia.org"), false, "Christian Broadcasting Network Wikipedia must be rejected");
   assert.equal(scored.some((s) => s.domain === "cbn.com"), false, "Christian Broadcasting Network (cbn.com) must be rejected");
+});
+
+// Partial Evidence & Recency Honesty 1: Old official source with PARTIAL_EVIDENCE cannot establish latest value
+runTest("Recency Honesty 1 — Old official source with PARTIAL_EVIDENCE is labeled partial/historical, not current", () => {
+  const outcome: TopicResearchOutcome = {
+    topic: "What is Nigeria's latest Monetary Policy Rate (MPR)?",
+    query: "nigeria latest mpr cbn",
+    status: "PARTIAL_EVIDENCE",
+    verifiedSources: [
+      {
+        title: "CBN Communique No. 155 — July 2025 MPC Decisions",
+        url: "https://www.cbn.gov.ng/Out/2025/MPD/Communique155.pdf",
+        domain: "cbn.gov.ng",
+        snippet: "The Monetary Policy Committee held the MPR at 27.50% in July 2025.",
+        publishedAt: "2025-07-22",
+        provider: "flowda_search",
+        urlResolved: true,
+        sourceTier: "PRIMARY",
+      },
+    ],
+    unverifiedLeads: [],
+    unresolvedSources: [],
+    rawCandidatesCount: 1,
+    sources: [],
+    providerErrors: 0,
+    unsupportedFactSlots: ["Explicit release, confirmation, or announcement calendar date"],
+    factSlots: [
+      {
+        id: "percentage",
+        label: "Exact percentage or rate figure",
+        kind: "percentage",
+        supported: true,
+        supportingSourceUrl: "https://www.cbn.gov.ng/Out/2025/MPD/Communique155.pdf",
+        supportingSourceTitle: "CBN Communique No. 155 — July 2025 MPC Decisions",
+        evidenceSnippet: "MPR at 27.50%",
+      },
+      {
+        id: "announcement_date",
+        label: "Explicit release, confirmation, or announcement calendar date",
+        kind: "announcement_date",
+        supported: false,
+        supportingSourceUrl: null,
+        supportingSourceTitle: null,
+        evidenceSnippet: null,
+      },
+    ],
+    evidenceNote: "PARTIAL_EVIDENCE (1 qualifying source(s), 0 unverified lead(s)).",
+  };
+  const block = buildResearchPromptBlock({
+    message: outcome.topic,
+    combinedQuery: outcome.query,
+    overallStatus: "PARTIAL",
+    topicOutcomes: [outcome],
+    todayStr: "2026-12-21",
+  });
+  assert.match(block, /Overall Status: PARTIAL/);
+  assert.match(block, /\[PARTIAL EVIDENCE ONLY/);
+  assert.match(block, /Evidence Scope: PARTIAL \/ HISTORICAL EVIDENCE ONLY/);
+  assert.match(block, /do \*\*NOT\*\* present an older verified figure as the current\/latest figure/i);
+});
+
+// Partial Evidence & Recency Honesty 2: Unsupported latest-value fact must be disclosed as unverified
+runTest("Recency Honesty 2 — Unsupported latest-value fact slot is preserved and marked unverified", () => {
+  const outcome: TopicResearchOutcome = {
+    topic: "What is Nigeria's latest Monetary Policy Rate (MPR) as of today?",
+    query: "nigeria latest mpr today",
+    status: "PARTIAL_EVIDENCE",
+    verifiedSources: [
+      {
+        title: "CBN July 2025 MPC Communique",
+        url: "https://www.cbn.gov.ng/Out/2025/communique.pdf",
+        domain: "cbn.gov.ng",
+        snippet: "MPR was retained at 27.50%.",
+        publishedAt: "2025-07-22",
+        provider: "flowda_search",
+        urlResolved: true,
+        sourceTier: "PRIMARY",
+      },
+    ],
+    unverifiedLeads: [],
+    unresolvedSources: [],
+    rawCandidatesCount: 1,
+    sources: [],
+    providerErrors: 0,
+    unsupportedFactSlots: ["Explicit release, confirmation, or announcement calendar date"],
+    evidenceNote: "PARTIAL_EVIDENCE.",
+  };
+  const block = buildResearchPromptBlock({
+    message: outcome.topic,
+    combinedQuery: outcome.query,
+    overallStatus: "PARTIAL",
+    topicOutcomes: [outcome],
+    todayStr: "2026-12-21",
+  });
+  assert.match(block, /\[UNSUPPORTED — MUST REPORT AS UNVERIFIED\] Explicit release, confirmation, or announcement calendar date/);
+  assert.match(block, /has \*\*not\*\* been verified from available official evidence/i);
+});
+
+// Partial Evidence & Recency Honesty 3: Newer unverified secondary report stays in UNVERIFIED_SECONDARY_LEADS only
+runTest("Recency Honesty 3 — Newer unverified secondary report cannot enter VERIFIED_CITABLE_SOURCES", () => {
+  const outcome: TopicResearchOutcome = {
+    topic: "What is Nigeria's latest MPR?",
+    query: "nigeria latest mpr",
+    status: "PARTIAL_EVIDENCE",
+    verifiedSources: [],
+    unverifiedLeads: [
+      {
+        title: "PM News: CBN cuts MPR to 23% on September 22, 2026",
+        url: "https://pmnewsnigeria.com/2026/09/22/cbn-cuts-mpr-23/",
+        domain: "pmnewsnigeria.com",
+        snippet: "PM News reports CBN reduced the Monetary Policy Rate to 23%.",
+        publishedAt: "2026-09-22",
+        provider: "flowda_search",
+        urlResolved: true,
+        sourceTier: "SECONDARY",
+        leadReason: "Search result not selected for extraction (unverified lead only)",
+      },
+    ],
+    unresolvedSources: [],
+    rawCandidatesCount: 1,
+    sources: [],
+    providerErrors: 0,
+    unsupportedFactSlots: ["Exact percentage or rate figure"],
+  };
+  const block = buildResearchPromptBlock({
+    message: outcome.topic,
+    combinedQuery: outcome.query,
+    overallStatus: "PARTIAL",
+    topicOutcomes: [outcome],
+    todayStr: "2026-12-21",
+  });
+  const verifiedSection = block.split("<VERIFIED_CITABLE_SOURCES>")[1].split("</VERIFIED_CITABLE_SOURCES>")[0];
+  assert.doesNotMatch(verifiedSection, /pmnewsnigeria\.com/);
+  assert.match(block, /<UNVERIFIED_SECONDARY_LEADS>[\s\S]*pmnewsnigeria\.com[\s\S]*DO NOT label as verified official fact/);
+  assert.match(block, /mention any newer `<UNVERIFIED_SECONDARY_LEADS>` strictly as unverified reports \(never as established facts\)/i);
+});
+
+// Partial Evidence & Recency Honesty 4: Verified historical question is not blocked
+runTest("Recency Honesty 4 — Verified historical question can be answered directly without partial-evidence warning", () => {
+  const outcome: TopicResearchOutcome = {
+    topic: "What was Nigeria's MPR in July 2025?",
+    query: "nigeria mpr july 2025",
+    status: "VERIFIED",
+    verifiedSources: [
+      {
+        title: "CBN Communique No. 155 — July 2025 MPC Decisions",
+        url: "https://www.cbn.gov.ng/Out/2025/MPD/Communique155.pdf",
+        domain: "cbn.gov.ng",
+        snippet: "On July 22, 2025, the MPC retained the Monetary Policy Rate (MPR) at 27.50%.",
+        publishedAt: "2025-07-22",
+        provider: "flowda_search",
+        urlResolved: true,
+        sourceTier: "PRIMARY",
+      },
+    ],
+    unverifiedLeads: [],
+    unresolvedSources: [],
+    rawCandidatesCount: 1,
+    sources: [],
+    providerErrors: 0,
+    unsupportedFactSlots: [],
+  };
+  const block = buildResearchPromptBlock({
+    message: outcome.topic,
+    combinedQuery: outcome.query,
+    overallStatus: "VERIFIED",
+    topicOutcomes: [outcome],
+    todayStr: "2026-12-21",
+  });
+  assert.match(block, /Overall Status: VERIFIED/);
+  assert.doesNotMatch(block, /\[PARTIAL EVIDENCE ONLY/);
+  assert.doesNotMatch(block, /Evidence Scope: PARTIAL/);
+  assert.match(block, /when the user asks a \*\*historical\*\* question .* answer directly using that verified historical source/i);
+});
+
+// Partial Evidence & Recency Honesty 5: Fully verified current answer is not unnecessarily blocked
+runTest("Recency Honesty 5 — Fully verified current answer is not labeled partial or blocked", () => {
+  const outcome: TopicResearchOutcome = {
+    topic: "What is Nigeria's latest Monetary Policy Rate (MPR)?",
+    query: "nigeria latest mpr",
+    status: "VERIFIED",
+    verifiedSources: [
+      {
+        title: "CBN Communique No. 161 — November 2026 MPC Decisions",
+        url: "https://www.cbn.gov.ng/Out/2026/MPD/Communique161.pdf",
+        domain: "cbn.gov.ng",
+        snippet: "On November 24, 2026, the MPC set the Monetary Policy Rate (MPR) at 23.00%.",
+        publishedAt: "2026-11-24",
+        provider: "flowda_search",
+        urlResolved: true,
+        sourceTier: "PRIMARY",
+      },
+    ],
+    unverifiedLeads: [],
+    unresolvedSources: [],
+    rawCandidatesCount: 1,
+    sources: [],
+    providerErrors: 0,
+    unsupportedFactSlots: [],
+  };
+  const block = buildResearchPromptBlock({
+    message: outcome.topic,
+    combinedQuery: outcome.query,
+    overallStatus: "VERIFIED",
+    topicOutcomes: [outcome],
+    todayStr: "2026-12-21",
+  });
+  assert.match(block, /Overall Status: VERIFIED/);
+  assert.doesNotMatch(block, /\[PARTIAL EVIDENCE ONLY/);
+  assert.doesNotMatch(block, /Evidence Scope: PARTIAL/);
+});
+
+// Partial Evidence & Recency Honesty 6: Historical PARTIAL_EVIDENCE omits currentness-as-of-today wording, while current query keeps it
+runTest("Recency Honesty 6 — Historical PARTIAL_EVIDENCE avoids currentness wording; current PARTIAL_EVIDENCE keeps it", () => {
+  const historicalSource: VerifiedSource = {
+    title: "CBN Communique No. 155 — July 2025 MPC Decisions",
+    url: "https://www.cbn.gov.ng/Out/2025/MPD/Communique155.pdf",
+    domain: "cbn.gov.ng",
+    snippet: "In July 2025, the MPC held the Monetary Policy Rate (MPR) at 27.50%.",
+    publishedAt: "2025-07-22",
+    provider: "flowda_search",
+    urlResolved: true,
+    sourceTier: "PRIMARY",
+  };
+
+  const historicalPartial: TopicResearchOutcome = {
+    topic: "What was Nigeria's MPR in July 2025 and who was the CBN governor?",
+    query: "nigeria mpr july 2025 cbn governor",
+    status: "PARTIAL_EVIDENCE",
+    verifiedSources: [historicalSource],
+    unverifiedLeads: [],
+    unresolvedSources: [],
+    rawCandidatesCount: 1,
+    sources: [],
+    providerErrors: 0,
+    unsupportedFactSlots: ["Specific named individual/entity involved"],
+  };
+  const historicalBlock = buildResearchPromptBlock({
+    message: historicalPartial.topic,
+    combinedQuery: historicalPartial.query,
+    overallStatus: "PARTIAL",
+    topicOutcomes: [historicalPartial],
+    todayStr: "2026-12-21",
+  });
+  assert.match(historicalBlock, /Evidence Scope: PARTIAL \/ HISTORICAL EVIDENCE ONLY/);
+  assert.doesNotMatch(historicalBlock, /currentness as of 2026-12-21/i);
+
+  const currentPartial: TopicResearchOutcome = {
+    ...historicalPartial,
+    topic: "What is Nigeria's latest MPR?",
+    query: "nigeria latest mpr",
+  };
+  const currentBlock = buildResearchPromptBlock({
+    message: currentPartial.topic,
+    combinedQuery: currentPartial.query,
+    overallStatus: "PARTIAL",
+    topicOutcomes: [currentPartial],
+    todayStr: "2026-12-21",
+  });
+  assert.match(currentBlock, /currentness as of 2026-12-21/i);
+});
+
+// Currentness Fact Slot 1: Latest query + old official decision + no newer evidence => currentness unsupported
+runTest("Currentness Slot 1 — Latest query + old official decision (no newer evidence) => PARTIAL_EVIDENCE", () => {
+  const topic = "What is Nigeria's latest Monetary Policy Rate (MPR)?";
+  const oldOfficial: VerifiedSource = {
+    title: "CBN Communique No. 155 — July 2025 MPC Decisions",
+    url: "https://www.cbn.gov.ng/Out/2025/MPD/Communique155.pdf",
+    domain: "cbn.gov.ng",
+    snippet: "On July 22, 2025, the Central Bank of Nigeria Monetary Policy Committee retained the Monetary Policy Rate (MPR) at 27.50%.",
+    publishedAt: "2025-07-22",
+    provider: "flowda_search",
+    urlResolved: true,
+    sourceTier: "PRIMARY",
+  };
+  const res = partitionAndVerifyTopicSources(topic, [oldOfficial], { referenceDate: "2026-12-21" });
+  const cSlot = res.factSlots.find((s) => s.kind === "currentness");
+  assert.ok(cSlot, "Expected a 'currentness' fact slot");
+  assert.equal(cSlot.supported, false, "July 2025 decision must NOT establish currentness in Dec 2026");
+  assert.equal(res.status, "PARTIAL_EVIDENCE");
+});
+
+// Currentness Fact Slot 2: Latest query + recent official decision => currentness supported => VERIFIED
+runTest("Currentness Slot 2 — Latest query + recent official decision => VERIFIED", () => {
+  const topic = "What is Nigeria's latest Monetary Policy Rate (MPR)?";
+  const recentOfficial: VerifiedSource = {
+    title: "CBN Communique No. 161 — November 2026 MPC Decisions",
+    url: "https://www.cbn.gov.ng/Out/2026/MPD/Communique161.pdf",
+    domain: "cbn.gov.ng",
+    snippet: "On November 24, 2026, the Central Bank of Nigeria Monetary Policy Committee set the Monetary Policy Rate (MPR) at 23.00%.",
+    publishedAt: "2026-11-24",
+    provider: "flowda_search",
+    urlResolved: true,
+    sourceTier: "PRIMARY",
+  };
+  const res = partitionAndVerifyTopicSources(topic, [recentOfficial], { referenceDate: "2026-12-21" });
+  const cSlot = res.factSlots.find((s) => s.kind === "currentness");
+  assert.ok(cSlot, "Expected a 'currentness' fact slot");
+  assert.equal(cSlot.supported, true, "November 24, 2026 decision should establish currentness as of 2026-12-21");
+  assert.equal(res.status, "VERIFIED");
+});
+
+// Currentness Fact Slot 3: Newer unverified secondary lead invalidates older official currentness without being promoted
+runTest("Currentness Slot 3 — Newer unverified secondary lead blocks currentness and stays unverified", () => {
+  const topic = "What is Nigeria's latest Monetary Policy Rate (MPR)?";
+  const novOfficial: VerifiedSource = {
+    title: "CBN Communique No. 160 — October 2026 MPC Decisions",
+    url: "https://www.cbn.gov.ng/Out/2026/MPD/Communique160.pdf",
+    domain: "cbn.gov.ng",
+    snippet: "On October 20, 2026, the Central Bank of Nigeria Monetary Policy Committee retained the Monetary Policy Rate (MPR) at 25.00%.",
+    publishedAt: "2026-10-20",
+    provider: "flowda_search",
+    urlResolved: true,
+    sourceTier: "PRIMARY",
+  };
+  const newerSecondary: VerifiedSource = {
+    title: "PM News: CBN cuts MPR to 23% on December 15, 2026",
+    url: "https://pmnewsnigeria.com/2026/12/15/cbn-cuts-mpr-23/",
+    domain: "pmnewsnigeria.com",
+    snippet: "On December 15, 2026, the Central Bank of Nigeria (CBN) reduced the Monetary Policy Rate (MPR) to 23%.",
+    publishedAt: "2026-12-15",
+    provider: "flowda_search",
+    urlResolved: true,
+    sourceTier: "SECONDARY",
+  };
+  const res = partitionAndVerifyTopicSources(topic, [novOfficial, newerSecondary], { referenceDate: "2026-12-21" });
+  const cSlot = res.factSlots.find((s) => s.kind === "currentness");
+  assert.ok(cSlot);
+  assert.equal(cSlot.supported, false, "Newer Dec 15 lead must prevent Oct 20 source from establishing currentness");
+  assert.equal(res.status, "PARTIAL_EVIDENCE");
+  assert.equal(res.verifiedSources.some((s) => s.domain === "pmnewsnigeria.com"), false, "Newer secondary lead must NOT become verified");
+  assert.equal(res.unverifiedLeads.some((s) => s.domain === "pmnewsnigeria.com"), true, "Newer secondary lead must remain in unverifiedLeads");
+});
+
+// Currentness Fact Slot 4: Historical July 2025 query gets NO currentness slot and achieves VERIFIED
+runTest("Currentness Slot 4 — Historical July 2025 query has no currentness slot and stays VERIFIED", () => {
+  const topic = "What was Nigeria's MPR in July 2025?";
+  const slots = extractRequestedFactSlots(topic, "2026-12-21");
+  assert.equal(slots.some((s) => s.kind === "currentness"), false, "Historical query must NOT acquire a currentness slot");
+
+  const julyOfficial: VerifiedSource = {
+    title: "CBN Communique No. 155 — July 2025 MPC Decisions",
+    url: "https://www.cbn.gov.ng/Out/2025/MPD/Communique155.pdf",
+    domain: "cbn.gov.ng",
+    snippet: "On July 22, 2025, the Central Bank of Nigeria Monetary Policy Committee retained the Monetary Policy Rate (MPR) at 27.50%.",
+    publishedAt: "2025-07-22",
+    provider: "flowda_search",
+    urlResolved: true,
+    sourceTier: "PRIMARY",
+  };
+  const res = partitionAndVerifyTopicSources(topic, [julyOfficial], { referenceDate: "2026-12-21" });
+  assert.equal(res.status, "VERIFIED");
+});
+
+// Currentness Fact Slot 5: Newer webpage publishedAt cannot override older decision date in text
+runTest("Currentness Slot 5 — Newer webpage publishedAt does not override older decision date", () => {
+  const topic = "What is Nigeria's latest Monetary Policy Rate (MPR)?";
+  const republishedOldDecision: VerifiedSource = {
+    title: "CBN Archive: July 2025 MPC Decision",
+    url: "https://www.cbn.gov.ng/Out/2025/MPD/Communique155.pdf",
+    domain: "cbn.gov.ng",
+    snippet: "On July 22, 2025, the Central Bank of Nigeria Monetary Policy Committee retained the Monetary Policy Rate (MPR) at 27.50%.",
+    publishedAt: "2026-12-10",
+    provider: "flowda_search",
+    urlResolved: true,
+    sourceTier: "PRIMARY",
+  };
+  const res = partitionAndVerifyTopicSources(topic, [republishedOldDecision], { referenceDate: "2026-12-21" });
+  const cSlot = res.factSlots.find((s) => s.kind === "currentness");
+  assert.ok(cSlot);
+  assert.equal(cSlot.supported, false, "Webpage publishedAt 2026-12-10 must NOT mask July 22, 2025 decision date");
+  assert.equal(res.status, "PARTIAL_EVIDENCE");
+});
+
+// Currentness Fact Slot 6: Undated source cannot establish currentness without another reliable current-state signal
+runTest("Currentness Slot 6 — Undated source cannot establish currentness", () => {
+  const topic = "What is Nigeria's latest Monetary Policy Rate (MPR)?";
+  const undatedOfficial: VerifiedSource = {
+    title: "CBN Monetary Policy Rate Overview",
+    url: "https://www.cbn.gov.ng/MonetaryPolicy/mpr-overview.html",
+    domain: "cbn.gov.ng",
+    snippet: "The Central Bank of Nigeria Monetary Policy Committee sets the Monetary Policy Rate (MPR) at 27.50%.",
+    publishedAt: null,
+    provider: "flowda_search",
+    urlResolved: true,
+    sourceTier: "PRIMARY",
+  };
+  const res = partitionAndVerifyTopicSources(topic, [undatedOfficial], { referenceDate: "2026-12-21" });
+  const cSlot = res.factSlots.find((s) => s.kind === "currentness");
+  assert.ok(cSlot);
+  assert.equal(cSlot.supported, false, "Undated source must NOT establish currentness");
+  assert.equal(res.status, "PARTIAL_EVIDENCE");
+});
+
+// Percentage Fact-Slot Format Regression: 27.50%, 23.00%., 27.50% , 25 bps, and 27.50 percent via partitionAndVerifyTopicSources
+runTest("Percentage Slot — '27.50%', '23.00%.', '27.50% ', '25 bps', and '27.50 percent' all pass verification", () => {
+  const topic = "What was Nigeria's MPR in July 2025?";
+  const snippets = [
+    "On July 22, 2025, the Central Bank of Nigeria Monetary Policy Committee held MPR at 27.50%",
+    "On July 22, 2025, the Central Bank of Nigeria Monetary Policy Committee set MPR at 23.00%.",
+    "On July 22, 2025, the Central Bank of Nigeria Monetary Policy Committee held MPR at 27.50% on inflation concerns.",
+    "On July 22, 2025, the Central Bank of Nigeria Monetary Policy Committee raised MPR by 25 bps in Abuja.",
+    "On July 22, 2025, the Central Bank of Nigeria Monetary Policy Committee held MPR at 27.50 percent.",
+  ];
+  for (const snippet of snippets) {
+    const src: VerifiedSource = {
+      title: "CBN Communique No. 155 — July 2025 MPC Decisions",
+      url: "https://www.cbn.gov.ng/Out/2025/MPD/Communique155.pdf",
+      domain: "cbn.gov.ng",
+      snippet,
+      publishedAt: "2025-07-22",
+      provider: "flowda_search",
+      urlResolved: true,
+      sourceTier: "PRIMARY",
+    };
+    const res = partitionAndVerifyTopicSources(topic, [src], { referenceDate: "2026-12-21" });
+    const pctSlot = res.factSlots.find((s) => s.kind === "percentage");
+    assert.ok(pctSlot, `Expected percentage slot for snippet: ${snippet}`);
+    assert.equal(pctSlot.supported, true, `Expected percentage slot supported for snippet: "${snippet}"`);
+    assert.equal(res.status, "VERIFIED", `Expected VERIFIED for snippet: "${snippet}", got ${res.status}: ${res.evidenceNote}`);
+  }
+});
+
+// Projection Date Guard 1: Old official document mentioning a future/2026 projection date must NOT establish currentness
+runTest("Projection Date 1 — Old July 2025 decision with 2026 projection/target date stays PARTIAL_EVIDENCE", () => {
+  const topic = "What is Nigeria's latest Monetary Policy Rate (MPR)?";
+  const oldWithProjection: VerifiedSource = {
+    title: "CBN Communique No. 155 — July 2025 MPC Decisions",
+    url: "https://www.cbn.gov.ng/Out/2025/MPD/Communique155.pdf",
+    domain: "cbn.gov.ng",
+    snippet:
+      "On July 22, 2025, the Central Bank of Nigeria MPC retained MPR at 27.50%, projecting inflation moderation by October 15, 2026 and December 31, 2026.",
+    publishedAt: "2025-07-22",
+    provider: "flowda_search",
+    urlResolved: true,
+    sourceTier: "PRIMARY",
+  };
+  const res = partitionAndVerifyTopicSources(topic, [oldWithProjection], { referenceDate: "2026-12-21" });
+  const cSlot = res.factSlots.find((s) => s.kind === "currentness");
+  assert.ok(cSlot);
+  assert.equal(cSlot.supported, false, "Projection dates in an old document must NOT establish currentness");
+  assert.equal(res.status, "PARTIAL_EVIDENCE");
+});
+
+// Projection Date 2: Secondary lead with future forecast date must NOT block a valid recent official decision
+runTest("Projection Date 2 — Future forecast date in secondary lead does not block recent official decision", () => {
+  const topic = "What is Nigeria's latest Monetary Policy Rate (MPR)?";
+  const recentOfficial: VerifiedSource = {
+    title: "CBN Communique No. 161 — November 2026 MPC Decisions",
+    url: "https://www.cbn.gov.ng/Out/2026/MPD/Communique161.pdf",
+    domain: "cbn.gov.ng",
+    snippet:
+      "On November 24, 2026, the Central Bank of Nigeria Monetary Policy Committee set the Monetary Policy Rate (MPR) at 23.00%, targeting single-digit inflation by December 31, 2027.",
+    publishedAt: "2026-11-24",
+    provider: "flowda_search",
+    urlResolved: true,
+    sourceTier: "PRIMARY",
+  };
+  const forecastLead: VerifiedSource = {
+    title: "Analysts project CBN rate path through June 15, 2027",
+    url: "https://nairametrics.com/2026/11/25/analysts-mpr-forecast-2027/",
+    domain: "nairametrics.com",
+    snippet:
+      "On November 25, 2026, analysts project the Central Bank of Nigeria (CBN) could adjust MPR by June 15, 2027.",
+    publishedAt: "2026-11-25",
+    provider: "flowda_search",
+    urlResolved: true,
+    sourceTier: "SECONDARY",
+  };
+  const res = partitionAndVerifyTopicSources(topic, [recentOfficial, forecastLead], { referenceDate: "2026-12-21" });
+  const cSlot = res.factSlots.find((s) => s.kind === "currentness");
+  assert.ok(cSlot);
+  assert.equal(cSlot.supported, true, "Future forecast date June 15, 2027 in secondary lead must not invalidate Nov 24, 2026 decision");
+  assert.equal(res.status, "VERIFIED");
+});
+
+// Date Filter Refinement 1-7: Edge cases for projection language, multiple dates, arrived effective dates, and future events
+runTest("Date Filter 1 — Genuine decision date preceded by 'inflation outlook' in same sentence passes", () => {
+  const topic = "What is Nigeria's latest Monetary Policy Rate (MPR)?";
+  const src: VerifiedSource = {
+    title: "CBN Communique No. 161 — November 2026 MPC Decisions",
+    url: "https://www.cbn.gov.ng/Out/2026/MPD/Communique161.pdf",
+    domain: "cbn.gov.ng",
+    snippet: "Given the inflation outlook, the Central Bank of Nigeria MPC met on November 24, 2026, and retained the Monetary Policy Rate (MPR) at 23.00%.",
+    publishedAt: "2026-11-24",
+    provider: "flowda_search",
+    urlResolved: true,
+    sourceTier: "PRIMARY",
+  };
+  const res = partitionAndVerifyTopicSources(topic, [src], { referenceDate: "2026-12-21" });
+  assert.equal(res.status, "VERIFIED");
+});
+
+runTest("Date Filter 2 — Genuine decision date preceded by 'expected review' in same sentence passes", () => {
+  const topic = "What is Nigeria's latest Monetary Policy Rate (MPR)?";
+  const src: VerifiedSource = {
+    title: "CBN Communique No. 161 — November 2026 MPC Decisions",
+    url: "https://www.cbn.gov.ng/Out/2026/MPD/Communique161.pdf",
+    domain: "cbn.gov.ng",
+    snippet: "Following its expected review, the Central Bank of Nigeria MPC met on November 24, 2026 and set the Monetary Policy Rate (MPR) at 23.00%.",
+    publishedAt: "2026-11-24",
+    provider: "flowda_search",
+    urlResolved: true,
+    sourceTier: "PRIMARY",
+  };
+  const res = partitionAndVerifyTopicSources(topic, [src], { referenceDate: "2026-12-21" });
+  assert.equal(res.status, "VERIFIED");
+});
+
+runTest("Date Filter 3 — Multiple dates in one sentence (old comparison date + newer decision date) passes", () => {
+  const topic = "What is Nigeria's latest Monetary Policy Rate (MPR)?";
+  const src: VerifiedSource = {
+    title: "CBN Communique No. 161 — November 2026 MPC Decisions",
+    url: "https://www.cbn.gov.ng/Out/2026/MPD/Communique161.pdf",
+    domain: "cbn.gov.ng",
+    snippet: "Compared with July 22, 2025, on November 24, 2026 the Central Bank of Nigeria MPC set the Monetary Policy Rate (MPR) at 23.00%.",
+    publishedAt: "2026-11-24",
+    provider: "flowda_search",
+    urlResolved: true,
+    sourceTier: "PRIMARY",
+  };
+  const res = partitionAndVerifyTopicSources(topic, [src], { referenceDate: "2026-12-21" });
+  assert.equal(res.status, "VERIFIED");
+});
+
+runTest("Date Filter 4 — Projection language in one sentence followed by decision date in next sentence passes", () => {
+  const topic = "What is Nigeria's latest Monetary Policy Rate (MPR)?";
+  const src: VerifiedSource = {
+    title: "CBN Communique No. 161 — November 2026 MPC Decisions",
+    url: "https://www.cbn.gov.ng/Out/2026/MPD/Communique161.pdf",
+    domain: "cbn.gov.ng",
+    snippet: "The inflation outlook remains elevated. On November 24, 2026, the Central Bank of Nigeria MPC held the Monetary Policy Rate (MPR) at 23.00%.",
+    publishedAt: "2026-11-24",
+    provider: "flowda_search",
+    urlResolved: true,
+    sourceTier: "PRIMARY",
+  };
+  const res = partitionAndVerifyTopicSources(topic, [src], { referenceDate: "2026-12-21" });
+  assert.equal(res.status, "VERIFIED");
+});
+
+runTest("Date Filter 5 — Arrived effective date > 14 days after publication passes currentness", () => {
+  const topic = "What is Nigeria's latest Monetary Policy Rate (MPR) regulation?";
+  const src: VerifiedSource = {
+    title: "Official CBN Regulation Notice — Effective November 2026",
+    url: "https://www.cbn.gov.ng/Out/2026/MPD/Notice-Oct2026.pdf",
+    domain: "cbn.gov.ng",
+    snippet: "Official notice published October 1, 2026: the new Central Bank of Nigeria Monetary Policy Rate (MPR) regulation at 23.00% takes effect November 1, 2026.",
+    publishedAt: "2026-10-01",
+    provider: "flowda_search",
+    urlResolved: true,
+    sourceTier: "PRIMARY",
+  };
+  const res = partitionAndVerifyTopicSources(topic, [src], { referenceDate: "2026-12-21" });
+  const cSlot = res.factSlots.find((s) => s.kind === "currentness");
+  assert.ok(cSlot);
+  assert.equal(cSlot.supported, true, "Arrived effective date November 1, 2026 should establish currentness on Dec 21, 2026");
+  assert.equal(res.status, "VERIFIED");
+});
+
+runTest("Date Filter 6 — Old document with future projection date still fails currentness", () => {
+  const topic = "What is Nigeria's latest Monetary Policy Rate (MPR)?";
+  const src: VerifiedSource = {
+    title: "CBN Communique No. 155 — July 2025 MPC Decisions",
+    url: "https://www.cbn.gov.ng/Out/2025/MPD/Communique155.pdf",
+    domain: "cbn.gov.ng",
+    snippet: "On July 22, 2025, the Central Bank of Nigeria MPC held the Monetary Policy Rate (MPR) at 27.50%, projecting inflation moderation by November 15, 2026.",
+    publishedAt: "2025-07-22",
+    provider: "flowda_search",
+    urlResolved: true,
+    sourceTier: "PRIMARY",
+  };
+  const res = partitionAndVerifyTopicSources(topic, [src], { referenceDate: "2026-12-21" });
+  assert.equal(res.status, "PARTIAL_EVIDENCE");
+});
+
+runTest("Date Filter 7 — Future scheduled event is not mistaken for a completed decision", () => {
+  const topic = "What is Nigeria's latest Monetary Policy Rate (MPR)?";
+  const src: VerifiedSource = {
+    title: "CBN MPC Schedule — December 2026",
+    url: "https://www.cbn.gov.ng/Out/2026/MPD/Schedule.pdf",
+    domain: "cbn.gov.ng",
+    snippet: "The Central Bank of Nigeria Monetary Policy Rate (MPR) review at 23.00% is scheduled for December 28, 2026.",
+    publishedAt: "2026-12-01",
+    provider: "flowda_search",
+    urlResolved: true,
+    sourceTier: "PRIMARY",
+  };
+  const res = partitionAndVerifyTopicSources(topic, [src], { referenceDate: "2026-12-21" });
+  const cSlot = res.factSlots.find((s) => s.kind === "currentness");
+  assert.ok(cSlot);
+  assert.equal(cSlot.supported, false, "Future scheduled event Dec 28, 2026 must NOT establish currentness on Dec 21, 2026");
+  assert.equal(res.status, "PARTIAL_EVIDENCE");
 });
 
 const failed = results.filter((r) => !r.passed);
