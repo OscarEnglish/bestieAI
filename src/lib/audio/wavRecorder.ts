@@ -216,10 +216,10 @@ export class ContinuousCallRecorder {
     this.opts = {
       onLevel: options.onLevel,
       onUtteranceReady: options.onUtteranceReady,
-      speechThreshold: options.speechThreshold ?? 0.022,
-      silenceMs: options.silenceMs ?? 950,
-      minSpeechMs: options.minSpeechMs ?? 320,
-      maxUtteranceMs: options.maxUtteranceMs ?? 12000,
+      speechThreshold: options.speechThreshold ?? 0.018,
+      silenceMs: options.silenceMs ?? 1250,
+      minSpeechMs: options.minSpeechMs ?? 350,
+      maxUtteranceMs: options.maxUtteranceMs ?? 15000,
     };
   }
 
@@ -281,9 +281,9 @@ export class ContinuousCallRecorder {
         this.lastSpeechAt = now;
       }
 
-      // Keep only ~0.6s pre-roll before speech starts so clips stay tiny & fast
+      // Keep ~1.1s pre-roll before speech starts so the first word is never clipped
       this.chunks.push(copy);
-      if (!this.hasSpeech && this.chunks.length > 8) {
+      if (!this.hasSpeech && this.chunks.length > 14) {
         this.chunks.shift();
       }
 
@@ -356,6 +356,18 @@ export class ContinuousCallRecorder {
     const merged = mergeFloat32Arrays(captured);
     if (merged.length < 1600) return null;
     const downsampled = downsampleBuffer(merged, this.sampleRate, 16000);
+    // Normalize quiet phone mic audio so Gemini hears crisp, loud speech instead of guessing
+    let peak = 0;
+    for (let i = 0; i < downsampled.length; i++) {
+      const a = Math.abs(downsampled[i]);
+      if (a > peak) peak = a;
+    }
+    if (peak > 0.01 && peak < 0.7) {
+      const gain = Math.min(8, 0.85 / peak);
+      for (let i = 0; i < downsampled.length; i++) {
+        downsampled[i] = Math.max(-1, Math.min(1, downsampled[i] * gain));
+      }
+    }
     const wavBuffer = encodePcm16Wav(downsampled, 16000);
     return new Blob([wavBuffer], { type: "audio/wav" });
   }
