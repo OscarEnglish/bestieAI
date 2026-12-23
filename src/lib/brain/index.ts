@@ -26,6 +26,8 @@ import {
   applyDailyXpCap,
 } from "./stateMachine";
 import { extractAndSyncMemories } from "./memory";
+import { assessCrisisSignal, resolvePostCrisisTurnState } from "./crisisSafety";
+export { resolvePostCrisisTurnState };
 import { retrieveRelevantMemories } from "./memoryRetrieval";
 import { maybeUpdateConversationSummary } from "./contextWindow";
 import {
@@ -617,11 +619,18 @@ export async function processUserTurn({
     dailyXpDate: relationship.daily_xp_date,
     now,
   });
-  const stateResult = {
-    ...rawStateResult,
-    nextFriendshipScore: xpCapped.nextScore,
-    nextTier: xpCapped.nextTier,
-  };
+  const crisisAssessment = assessCrisisSignal(
+    savedUserMessages.map((m) => m.content).join("\n")
+  );
+
+  const stateResult = resolvePostCrisisTurnState(
+    {
+      ...rawStateResult,
+      nextFriendshipScore: xpCapped.nextScore,
+      nextTier: xpCapped.nextTier,
+    },
+    crisisAssessment.level
+  );
 
   // 7. Fluid Flag Calibration (RED -> ORANGE -> YELLOW -> GREEN)
   const calibrationResult = calibrateBoundaryFlag(
@@ -719,6 +728,7 @@ export async function processUserTurn({
     conversation_summary: conversation.summary || null,
     multimodal_context: multimodalContext.contextBlock || null,
     web_research: webResearch.needed ? webResearch : null,
+    crisis_assessment: crisisAssessment,
     persona_nickname: relationship.persona_nickname,
     user_nickname: relationship.user_nickname || user.username || user.name,
     user_timezone: userTimeZone || null,
@@ -832,19 +842,21 @@ export async function processUserTurn({
 
   // 11. Run Bidirectional Memory Sync, Conversation Summary & Bounded Persona Evolution in background
   const combinedReplies = savedAssistantReplies.map((r) => r.content).join(" ");
-  maybeUpdateConversationSummary({
-    conversationId: conversation.id,
-    userId: user.id,
-    personaName: relationship.persona_nickname || persona.name,
-  }).catch(() => {});
-  extractAndSyncMemories({
-    userId: user.id,
-    userMessage: combinedText,
-    assistantReply: combinedReplies,
-    conversationId: conversation.id,
-  }).catch((err) => {
-    console.error("[MemorySync] Background error:", err);
-  });
+  if (crisisAssessment.level === "NONE") {
+    maybeUpdateConversationSummary({
+      conversationId: conversation.id,
+      userId: user.id,
+      personaName: relationship.persona_nickname || persona.name,
+    }).catch(() => {});
+    extractAndSyncMemories({
+      userId: user.id,
+      userMessage: combinedText,
+      assistantReply: combinedReplies,
+      conversationId: conversation.id,
+    }).catch((err) => {
+      console.error("[MemorySync] Background error:", err);
+    });
+  }
 
   evolvePersonaVoice({
     personaName: persona.name,
@@ -1060,6 +1072,7 @@ export async function prepareStreamingTurn(params: {
   };
 
   // Instant 0ms evaluation for fast streaming start
+  const crisisAssessment = assessCrisisSignal(params.message, recentHistory);
   const evaluation = heuristicSentimentEvaluation(params.message, sentimentContext);
   const stateResult = computeStateTransition({
     currentMood: relationship.current_mood,
@@ -1070,6 +1083,10 @@ export async function prepareStreamingTurn(params: {
     evaluation,
     now,
   });
+  if (crisisAssessment.level === "ACUTE") {
+    stateResult.isLocked = false;
+    stateResult.rejectionReason = undefined;
+  }
 
   // Retrieve ONLY relevant long-term memories + attachment-aware multimodal context for this streaming turn
   const [relevantMemories, multimodalContext] = await Promise.all([
@@ -1145,6 +1162,7 @@ export async function prepareStreamingTurn(params: {
     conversation_summary: conversation.summary || null,
     multimodal_context: multimodalContext.contextBlock || null,
     web_research: webResearch.needed ? webResearch : null,
+    crisis_assessment: crisisAssessment,
     persona_nickname: relationship.persona_nickname,
     user_nickname: relationship.user_nickname || user.username || user.name,
     user_timezone: params.userTimeZone || null,
@@ -1310,11 +1328,15 @@ export async function persistStreamingTurnAfterReply(params: {
     dailyXpDate: relationship.daily_xp_date,
     now,
   });
-  const finalState = {
-    ...rawFinalState,
-    nextFriendshipScore: streamXp.nextScore,
-    nextTier: streamXp.nextTier,
-  };
+  const streamCrisis = assessCrisisSignal(userMessageText);
+  const finalState = resolvePostCrisisTurnState(
+    {
+      ...rawFinalState,
+      nextFriendshipScore: streamXp.nextScore,
+      nextTier: streamXp.nextTier,
+    },
+    streamCrisis.level
+  );
 
   const calibrationResult = calibrateBoundaryFlag(
     relationship.boundaries,
@@ -1341,17 +1363,21 @@ export async function persistStreamingTurnAfterReply(params: {
   }).catch(() => {});
 
   await Promise.all([
-    extractAndSyncMemories({
-      userId: user.id,
-      userMessage: userMessageText,
-      assistantReply: cleanReply,
-      conversationId: conversation.id,
-    }).catch(() => {}),
-    maybeUpdateConversationSummary({
-      conversationId: conversation.id,
-      userId: user.id,
-      personaName: relationship.persona_nickname || persona.name,
-    }).catch(() => {}),
+    streamCrisis.level !== "NONE"
+      ? Promise.resolve()
+      : extractAndSyncMemories({
+          userId: user.id,
+          userMessage: userMessageText,
+          assistantReply: cleanReply,
+          conversationId: conversation.id,
+        }).catch(() => {}),
+    streamCrisis.level !== "NONE"
+      ? Promise.resolve()
+      : maybeUpdateConversationSummary({
+          conversationId: conversation.id,
+          userId: user.id,
+          personaName: relationship.persona_nickname || persona.name,
+        }).catch(() => {}),
   ]);
 }
 

@@ -1,6 +1,7 @@
 import { MemoryCategory } from "@prisma/client";
 import { prisma } from "../db/client";
 import { getGenAIClient, CANDIDATE_MODELS } from "./sentiment";
+import { assessCrisisSignal } from "./crisisSafety";
 import { Type } from "@google/genai";
 
 /**
@@ -281,6 +282,11 @@ export function heuristicMemoryExtractor(
  * - Updates existing memories cleanly (preserving previousFact) instead of duplicating
  * - Ignores fleeting states, jokes, sarcasm, hypotheticals, and sensitive credentials
  */
+export function shouldSkipCrisisMemoryPersistence(text: string): boolean {
+  const level = assessCrisisSignal(text).level;
+  return level === "ACUTE" || level === "CONCERN";
+}
+
 export async function syncUserMemories(params: {
   userId: string;
   userMessage: string;
@@ -290,6 +296,11 @@ export async function syncUserMemories(params: {
   const { userId, userMessage, assistantReply, conversationId } = params;
 
   if (!userMessage?.trim() || containsSensitiveCredential(userMessage)) {
+    return;
+  }
+
+  // Never persist ACUTE or CONCERN crisis disclosures into long-term UserMemory
+  if (shouldSkipCrisisMemoryPersistence(userMessage)) {
     return;
   }
 
@@ -560,6 +571,10 @@ export async function extractAndSyncMemories(params: {
   assistantReply: string;
   conversationId?: string | null;
 }) {
+  if (shouldSkipCrisisMemoryPersistence(params.userMessage)) {
+    return;
+  }
+
   await syncUserMemories({
     userId: params.userId,
     userMessage: params.userMessage,
@@ -576,6 +591,7 @@ export async function extractAndSyncMemories(params: {
  */
 export async function updateUserStyleProfile(userId: string, latestMessage: string) {
   try {
+    if (shouldSkipCrisisMemoryPersistence(latestMessage)) return;
     const user = await prisma.user.findUnique({
       where: { id: userId },
       select: { styleSummary: true, memoryEnabled: true },
