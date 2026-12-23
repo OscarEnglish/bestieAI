@@ -16,7 +16,11 @@ import {
   saveScheduledCall,
   ScheduledCallPlan,
 } from "@/lib/voice/callScheduler";
-import { getPersonaVoiceProfile, shouldReplyWithVoiceNote } from "@/lib/voice/voices";
+import {
+  getPersonaVoiceProfile,
+  shouldReplyWithVoiceNote,
+  shouldProactiveDropVoiceNote,
+} from "@/lib/voice/voices";
 import { detectOpenLoopFromMessage, loadOpenLoop, saveOpenLoop, OpenLoopPlan } from "@/lib/brain/openLoopScheduler";
 import { ChatInput, PendingAttachment } from "@/components/chat/ChatInput";
 import { CHAT_THEMES, ChatThemeId } from "@/components/chat/themes";
@@ -586,8 +590,35 @@ export default function BestieChatPage() {
             setIsTyping(true);
             setTimeout(() => {
               setIsTyping(false);
-              setMessages((prev) => [...prev, data.message]);
+              const proactiveMsg = data.message;
+              setMessages((prev) => [...prev, proactiveMsg]);
               lastActivityTimeRef.current = Date.now();
+              if (proactiveMsg?.content && shouldProactiveDropVoiceNote(proactiveMsg.content)) {
+                const vp = getPersonaVoiceProfile(persona?.name);
+                fetch("/api/tts", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ text: proactiveMsg.content, voice: vp.voiceId }),
+                })
+                  .then((r) => (r.ok ? r.blob() : null))
+                  .then((blob) => {
+                    if (!blob || blob.size < 200) return;
+                    const audioUrl = URL.createObjectURL(blob);
+                    setMessages((prev) =>
+                      prev.map((m) =>
+                        m.id === proactiveMsg.id
+                          ? {
+                              ...m,
+                              attachmentType: "audio",
+                              attachmentName: vp.gender,
+                              attachmentPreview: audioUrl,
+                            }
+                          : m
+                      )
+                    );
+                  })
+                  .catch(() => {});
+              }
               // If user stays frozen on the app for 45s after check-in with no reply, AI rings them!
               if (proactiveCallEscalateTimerRef.current) {
                 clearTimeout(proactiveCallEscalateTimerRef.current);
@@ -1593,10 +1624,37 @@ export default function BestieChatPage() {
         });
         const data = await res.json().catch(() => ({}));
         if (data?.initiated && data?.message) {
+          const loopMsg = data.message;
           setMessages((prev) =>
-            prev.some((m) => m.id === data.message.id) ? prev : [...prev, data.message]
+            prev.some((m) => m.id === loopMsg.id) ? prev : [...prev, loopMsg]
           );
           lastActivityTimeRef.current = Date.now();
+          if (loopMsg?.content && shouldProactiveDropVoiceNote(loopMsg.content)) {
+            const vp = getPersonaVoiceProfile(persona?.name);
+            fetch("/api/tts", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ text: loopMsg.content, voice: vp.voiceId }),
+            })
+              .then((r) => (r.ok ? r.blob() : null))
+              .then((blob) => {
+                if (!blob || blob.size < 200) return;
+                const audioUrl = URL.createObjectURL(blob);
+                setMessages((prev) =>
+                  prev.map((m) =>
+                    m.id === loopMsg.id
+                      ? {
+                          ...m,
+                          attachmentType: "audio",
+                          attachmentName: vp.gender,
+                          attachmentPreview: audioUrl,
+                        }
+                      : m
+                  )
+                );
+              })
+              .catch(() => {});
+          }
         }
       } catch {}
     }, delay);

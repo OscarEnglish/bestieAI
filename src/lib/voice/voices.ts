@@ -86,3 +86,22 @@ export function shouldReplyWithVoiceNote(
   }
   return false;
 }
+
+/**
+ * Occasionally (~40%) turns a short proactive check-in or open-loop follow-up
+ * into a surprise Voice Note so notifications feel alive and unpredictable.
+ */
+export function shouldProactiveDropVoiceNote(aiReply: string): boolean {
+  const cleanReply = (aiReply || "").trim();
+  if (!cleanReply || cleanReply.length > 240) return false;
+  if (/```|https?:\/\/|^\s*[-*•\d]+\.\s/m.test(cleanReply)) return false;
+
+  const speakable = cleanReply
+    .replace(/\[\[[^\]]+\]\]/g, "")
+    .replace(/[\p{Emoji_Presentation}\p{Extended_Pictographic}]/gu, "")
+    .replace(/[*_`~#>]/g, "")
+    .trim();
+  if (speakable.replace(/[^a-zA-Z0-9]/g, "").length < 12) return false;
+
+  return Math.random() < 0.4;
+}
