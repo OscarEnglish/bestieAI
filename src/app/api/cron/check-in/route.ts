@@ -22,18 +22,18 @@ export async function GET(req: NextRequest) {
     }
 
     const now = new Date();
-    const eightHoursAgo = new Date(now.getTime() - 8 * 60 * 60 * 1000);
+    const fourHoursAgo = new Date(now.getTime() - 4 * 60 * 60 * 1000);
     const seventyTwoHoursAgo = new Date(now.getTime() - 72 * 60 * 60 * 1000);
-    const twelveHoursAgo = new Date(now.getTime() - 12 * 60 * 60 * 1000);
+    const fourHoursCooldown = new Date(now.getTime() - 4 * 60 * 60 * 1000);
 
-    // Find users who have at least one active push subscription and a quiet relationship
+    // Find users who have an active push subscription and have been quiet 4–72 hours
     const candidates = await prisma.relationshipState.findMany({
       where: {
         last_user_message_at: {
-          lt: eightHoursAgo,
+          lt: fourHoursAgo,
           gt: seventyTwoHoursAgo,
         },
-        OR: [{ last_push_sent_at: null }, { last_push_sent_at: { lt: twelveHoursAgo } }],
+        OR: [{ last_push_sent_at: null }, { last_push_sent_at: { lt: fourHoursCooldown } }],
         user: {
           pushSubscriptions: { some: {} },
         },
@@ -41,6 +41,11 @@ export async function GET(req: NextRequest) {
       include: {
         user: { select: { id: true, username: true, name: true } },
         persona: { select: { id: true, name: true, temperament: true } },
+        messages: {
+          orderBy: { timestamp: "desc" },
+          take: 2,
+          select: { role: true },
+        },
       },
       take: 25,
     });
@@ -49,6 +54,14 @@ export async function GET(req: NextRequest) {
     let notified = 0;
 
     for (const rel of candidates) {
+      // Smart 2-ping backoff: if the user already ignored 2 AI messages in a row, don't spam them
+      if (
+        rel.messages.length >= 2 &&
+        rel.messages[0]?.role === "assistant" &&
+        rel.messages[1]?.role === "assistant"
+      ) {
+        continue;
+      }
       const hoursAway = rel.last_user_message_at
         ? Math.round((now.getTime() - rel.last_user_message_at.getTime()) / (1000 * 60 * 60))
         : 10;

@@ -16,6 +16,7 @@ import {
   ScheduledCallPlan,
 } from "@/lib/voice/callScheduler";
 import { getPersonaVoiceProfile, shouldReplyWithVoiceNote } from "@/lib/voice/voices";
+import { detectOpenLoopFromMessage, loadOpenLoop, saveOpenLoop, OpenLoopPlan } from "@/lib/brain/openLoopScheduler";
 import { ChatInput, PendingAttachment } from "@/components/chat/ChatInput";
 import { CHAT_THEMES, ChatThemeId } from "@/components/chat/themes";
 import { AI_AVATARS, AiAvatarId } from "@/components/chat/avatars";
@@ -173,7 +174,9 @@ export default function BestieChatPage() {
   const [liveCallReason, setLiveCallReason] = useState<string | null>(null);
   const [incomingCall, setIncomingCall] = useState<ScheduledCallPlan | null>(null);
   const [scheduledCall, setScheduledCall] = useState<ScheduledCallPlan | null>(null);
+  const [pendingOpenLoop, setPendingOpenLoop] = useState<OpenLoopPlan | null>(null);
   const lastCheckedCallMsgRef = useRef<string | null>(null);
+  const lastCheckedLoopMsgRef = useRef<string | null>(null);
   const [isIosDevice, setIsIosDevice] = useState(false);
   const [pushEnabled, setPushEnabled] = useState(false);
   const deferredInstallPromptRef = useRef<any>(null);
@@ -1533,7 +1536,7 @@ export default function BestieChatPage() {
 
   const activeTheme = CHAT_THEMES[themeId] || CHAT_THEMES.midnight;
 
-  // Restore any scheduled call on mount + ring when its clock time arrives while online
+  // Restore any scheduled call & open-loop follow-up on mount
   useEffect(() => {
     const existing = loadScheduledCall();
     if (existing) {
@@ -1544,7 +1547,42 @@ export default function BestieChatPage() {
         setScheduledCall(existing);
       }
     }
+    const existingLoop = loadOpenLoop();
+    if (existingLoop) {
+      setPendingOpenLoop(existingLoop);
+    }
   }, []);
+
+  useEffect(() => {
+    if (!pendingOpenLoop) return;
+    const delay = Math.max(0, pendingOpenLoop.triggerAt - Date.now());
+    const timer = setTimeout(async () => {
+      const loopToFire = pendingOpenLoop;
+      saveOpenLoop(null);
+      setPendingOpenLoop(null);
+      try {
+        const res = await fetch("/api/open-loop", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            topic: loopToFire.topic,
+            userMessage: loopToFire.userMessage,
+            personaId: loopToFire.personaId || persona?.id,
+            conversationId: loopToFire.conversationId || activeConversationId,
+            sendPush: typeof document !== "undefined" && document.visibilityState !== "visible",
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (data?.initiated && data?.message) {
+          setMessages((prev) =>
+            prev.some((m) => m.id === data.message.id) ? prev : [...prev, data.message]
+          );
+          lastActivityTimeRef.current = Date.now();
+        }
+      } catch {}
+    }, delay);
+    return () => clearTimeout(timer);
+  }, [pendingOpenLoop, persona?.id, activeConversationId]);
 
   useEffect(() => {
     if (!scheduledCall) return;
@@ -1574,7 +1612,20 @@ export default function BestieChatPage() {
       saveScheduledCall(plan);
       setScheduledCall(plan);
     }
-  }, [messages]);
+
+    const userMsgKey = String(prev.id || `${messages.length - 1}-${prev.content.slice(0, 24)}`);
+    if (lastCheckedLoopMsgRef.current !== userMsgKey) {
+      lastCheckedLoopMsgRef.current = userMsgKey;
+      const loop = detectOpenLoopFromMessage(prev.content || "", {
+        personaId: persona?.id,
+        conversationId: activeConversationId,
+      });
+      if (loop) {
+        saveOpenLoop(loop);
+        setPendingOpenLoop(loop);
+      }
+    }
+  }, [messages, persona?.id, activeConversationId]);
 
   const logCallEvent = async (
     direction: "incoming" | "outgoing",
