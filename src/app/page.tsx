@@ -9,6 +9,7 @@ import { QuotaBanner } from "@/components/chat/QuotaBanner";
 import { LiveCallModal } from "@/components/chat/LiveCallModal";
 import { IncomingCallModal } from "@/components/chat/IncomingCallModal";
 import { OnboardingTourModal, TOUR_STORAGE_KEY } from "@/components/chat/OnboardingTourModal";
+import { PermissionsSetupModal, PERMISSIONS_STORAGE_KEY } from "@/components/chat/PermissionsSetupModal";
 import {
   detectScheduledCallFromTurn,
   loadScheduledCall,
@@ -169,6 +170,7 @@ export default function BestieChatPage() {
   const [canAutoInstall, setCanAutoInstall] = useState(false);
   const [showLiveCall, setShowLiveCall] = useState(false);
   const [showTutorialModal, setShowTutorialModal] = useState(false);
+  const [showPermissionsModal, setShowPermissionsModal] = useState(false);
   const welcomeTriggeredConvRef = useRef<string | null>(null);
   const [liveCallDirection, setLiveCallDirection] = useState<"incoming" | "outgoing">("outgoing");
   const [liveCallReason, setLiveCallReason] = useState<string | null>(null);
@@ -355,6 +357,23 @@ export default function BestieChatPage() {
         try {
           if (!localStorage.getItem(TOUR_STORAGE_KEY)) {
             setShowTutorialModal(true);
+          } else if (!localStorage.getItem(PERMISSIONS_STORAGE_KEY)) {
+            const notifGranted =
+              "Notification" in window && Notification.permission === "granted";
+            if (navigator.permissions?.query) {
+              navigator.permissions
+                .query({ name: "microphone" as PermissionName })
+                .then((micPerm) => {
+                  if (micPerm.state === "granted" && (notifGranted || !("Notification" in window))) {
+                    localStorage.setItem(PERMISSIONS_STORAGE_KEY, "1");
+                  } else {
+                    setShowPermissionsModal(true);
+                  }
+                })
+                .catch(() => setShowPermissionsModal(true));
+            } else {
+              setShowPermissionsModal(true);
+            }
           }
         } catch {}
       }
@@ -2697,13 +2716,37 @@ export default function BestieChatPage() {
           </div>
         </div>
       )}
+      <PermissionsSetupModal
+        open={showPermissionsModal && !showOnboardingModal && !showTutorialModal}
+        isIosBrowserOnly={
+          isIosDevice &&
+          typeof window !== "undefined" &&
+          !(window.matchMedia?.("(display-mode: standalone)").matches || (navigator as any).standalone)
+        }
+        onClose={() => setShowPermissionsModal(false)}
+        onPushSubscribed={() => setPushEnabled(true)}
+        urlBase64ToUint8Array={urlBase64ToUint8Array}
+      />
+
       <OnboardingTourModal
         open={showTutorialModal}
         personaName={personaNickname || persona?.name || "Bestie AI"}
-        onClose={() => setShowTutorialModal(false)}
+        onClose={() => {
+          setShowTutorialModal(false);
+          try {
+            if (!localStorage.getItem(PERMISSIONS_STORAGE_KEY)) {
+              setShowPermissionsModal(true);
+            }
+          } catch {}
+        }}
         onComplete={() => {
           setShowTutorialModal(false);
           void handleCreateNewConversation();
+          try {
+            if (!localStorage.getItem(PERMISSIONS_STORAGE_KEY)) {
+              setShowPermissionsModal(true);
+            }
+          } catch {}
         }}
       />
 
