@@ -67,6 +67,14 @@ export function shouldReplyWithVoiceNote(
   if (!cleanReply || cleanReply.length > 360) return false;
   if (/```|https?:\/\/|^\s*[-*•\d]+\.\s/m.test(cleanReply)) return false;
 
+  // Require enough actual speakable words (never turn emoji-only or 1-word gibberish into a VN)
+  const speakable = cleanReply
+    .replace(/\[\[[^\]]+\]\]/g, "")
+    .replace(/[\p{Emoji_Presentation}\p{Extended_Pictographic}]/gu, "")
+    .replace(/[*_`~#>]/g, "")
+    .trim();
+  if (speakable.replace(/[^a-zA-Z0-9]/g, "").length < 8) return false;
+
   const u = (userText || "").toLowerCase();
   const askedForVn = /\b(send (me )?a (voice note|vn)|drop a (voice note|vn)|reply (with|in) (a )?(voice note|vn|voice)|use voice note)\b/.test(
     u
