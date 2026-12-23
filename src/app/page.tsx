@@ -1635,13 +1635,33 @@ export default function BestieChatPage() {
     const userMsgKey = String(prev.id || `${messages.length - 1}-${prev.content.slice(0, 24)}`);
     if (lastCheckedLoopMsgRef.current !== userMsgKey) {
       lastCheckedLoopMsgRef.current = userMsgKey;
-      const loop = detectOpenLoopFromMessage(prev.content || "", {
+      const userText = prev.content || "";
+      const fastLoop = detectOpenLoopFromMessage(userText, {
         personaId: persona?.id,
         conversationId: activeConversationId,
       });
-      if (loop) {
-        saveOpenLoop(loop);
-        setPendingOpenLoop(loop);
+      if (fastLoop) {
+        saveOpenLoop(fastLoop);
+        setPendingOpenLoop(fastLoop);
+      } else if (userText.trim().length >= 12) {
+        // Ask Gemini in the background to catch ANY natural activity outside the keyword list
+        fetch("/api/open-loop/detect", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            userMessage: userText,
+            personaId: persona?.id,
+            conversationId: activeConversationId,
+          }),
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((d) => {
+            if (d?.hasLoop && d?.loop) {
+              saveOpenLoop(d.loop);
+              setPendingOpenLoop(d.loop);
+            }
+          })
+          .catch(() => {});
       }
     }
   }, [messages, persona?.id, activeConversationId]);
