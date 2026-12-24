@@ -12,6 +12,7 @@ const GEMINI_LIVE_MODELS = [
   "gemini-2.5-flash-native-audio-preview-12-2025",
   "gemini-2.5-flash-native-audio-preview-09-2025",
   "gemini-live-2.5-flash-preview",
+  "gemini-2.0-flash-live-001",
 ];
 
 /**
@@ -67,6 +68,7 @@ export async function POST(req: NextRequest) {
       memoryLines ? `Things you remember about ${userNickname}:\n${memoryLines}` : "",
       recentLines ? `Recent chat context:\n${recentLines}` : "",
       "Speak naturally like a real phone call: warm, reactive, expressive, concise (1-3 spoken sentences at a time), no markdown or lists. Respond right away when greeted.",
+      "Pronunciation tip: when using Nigerian slang like 'omo' or 'omor', pronounce it smoothly as 'aw-maw' (soft silent r), 'ehn' as 'eh', 'abeg' as 'ah-beg', and 'oya' as 'oh-yah'.",
     ]
       .filter(Boolean)
       .join("\n\n");

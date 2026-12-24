@@ -27,10 +27,12 @@ function sanitizeSpeechText(raw: string, forElevenLabs = false): string {
     .replace(/\bimo\b/gi, "in my opinion")
     .replace(/\bvn\b/gi, "voice note");
 
-  // Edge TTS needs phonetic respelling for Nigerian slang; ElevenLabs handles natural spelling well
-  if (!forElevenLabs) {
+  // Smooth Nigerian slang pronunciation for both engines ('omor'/'omo' -> soft 'aw-maw' without hard R)
+  if (forElevenLabs) {
+    out = out.replace(/\bomor+\b|\bomo+\b/gi, "aw-maw");
+  } else {
     out = out
-      .replace(/\bomo+\b/gi, "Aw-maw")
+      .replace(/\bomor+\b|\bomo+\b/gi, "Aw-maw")
       .replace(/\behn+\b/gi, "Eh")
       .replace(/\babeg\b/gi, "ah-beg")
       .replace(/\boya+\b/gi, "oh-yah")

@@ -100,6 +100,7 @@ export class GeminiLiveCallSession {
     greetingPrompt?: string;
     onRefreshToken?: () => Promise<string | null>;
   } | null = null;
+  private visibilityHandler: (() => void) | null = null;
   private callbacks: GeminiLiveCallbacks;
 
   constructor(callbacks: GeminiLiveCallbacks) {
@@ -146,7 +147,7 @@ export class GeminiLiveCallSession {
     const sampleRate = micCtx.sampleRate || 44100;
 
     const source = micCtx.createMediaStreamSource(stream);
-    const processor = micCtx.createScriptProcessor(4096, 1, 1);
+    const processor = micCtx.createScriptProcessor(2048, 1, 1);
     const silentGain = micCtx.createGain();
     silentGain.gain.value = 0;
 
@@ -184,6 +185,25 @@ export class GeminiLiveCallSession {
     this.silentGain = silentGain;
 
     this.callbacks.onStateChange("listening");
+
+    // Register MediaSession + visibility resume so Android/Desktop keep audio active across tab/screen switches
+    if (typeof navigator !== "undefined" && "mediaSession" in navigator) {
+      try {
+        navigator.mediaSession.metadata = new MediaMetadata({
+          title: "Bestie AI • Live Call",
+          artist: "Osen Labs",
+        });
+        navigator.mediaSession.playbackState = "playing";
+      } catch {}
+    }
+    if (typeof document !== "undefined" && !this.visibilityHandler) {
+      this.visibilityHandler = () => {
+        if (this.closed) return;
+        this.micCtx?.resume().catch(() => {});
+        this.playCtx?.resume().catch(() => {});
+      };
+      document.addEventListener("visibilitychange", this.visibilityHandler);
+    }
 
     // Prompt AI to greet the user first naturally
     if (params.greetingPrompt) {
@@ -238,6 +258,11 @@ export class GeminiLiveCallSession {
                 sessionResumption: this.resumptionHandle
                   ? { handle: this.resumptionHandle }
                   : {},
+                realtimeInputConfig: {
+                  automaticActivityDetection: {
+                    silenceDurationMs: 450,
+                  },
+                },
                 inputAudioTranscription: {},
                 outputAudioTranscription: {},
                 systemInstruction: params.systemInstruction,
@@ -437,6 +462,15 @@ export class GeminiLiveCallSession {
   close(): void {
     this.closed = true;
     this.stopPlaybackQueue();
+    if (typeof document !== "undefined" && this.visibilityHandler) {
+      document.removeEventListener("visibilitychange", this.visibilityHandler);
+      this.visibilityHandler = null;
+    }
+    if (typeof navigator !== "undefined" && "mediaSession" in navigator) {
+      try {
+        navigator.mediaSession.playbackState = "none";
+      } catch {}
+    }
     try {
       this.session?.close();
     } catch {}
