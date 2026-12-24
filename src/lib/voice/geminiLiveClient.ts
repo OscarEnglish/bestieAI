@@ -89,6 +89,17 @@ export class GeminiLiveCallSession {
   private closed = false;
   private currentUserTurn = "";
   private currentAiTurn = "";
+  private resumptionHandle: string | null = null;
+  private reconnecting = false;
+  private activeModel: string | null = null;
+  private connectParams: {
+    token: string;
+    models: string[];
+    voiceName: string;
+    systemInstruction: string;
+    greetingPrompt?: string;
+    onRefreshToken?: () => Promise<string | null>;
+  } | null = null;
   private callbacks: GeminiLiveCallbacks;
 
   constructor(callbacks: GeminiLiveCallbacks) {
@@ -101,11 +112,9 @@ export class GeminiLiveCallSession {
     voiceName: string;
     systemInstruction: string;
     greetingPrompt?: string;
+    onRefreshToken?: () => Promise<string | null>;
   }): Promise<void> {
-    const ai = new GoogleGenAI({
-      apiKey: params.token,
-      httpOptions: { apiVersion: "v1alpha" },
-    });
+    this.connectParams = params;
 
     // Request mic FIRST so audio hardware is ready the instant the socket opens
     const stream = await navigator.mediaDevices.getUserMedia({
@@ -128,78 +137,9 @@ export class GeminiLiveCallSession {
     this.playCtx = new AudioCtxCtor({ sampleRate: 24000 });
     if (this.playCtx.state === "suspended") await this.playCtx.resume();
 
-    let lastErr: any = null;
-    for (const model of params.models) {
-      if (this.closed) return;
-      try {
-        await new Promise<void>(async (resolve, reject) => {
-          let settled = false;
-          try {
-            const session = await ai.live.connect({
-              model,
-              config: {
-                responseModalities: [Modality.AUDIO],
-                speechConfig: {
-                  voiceConfig: {
-                    prebuiltVoiceConfig: { voiceName: params.voiceName },
-                  },
-                },
-                inputAudioTranscription: {},
-                outputAudioTranscription: {},
-                systemInstruction: params.systemInstruction,
-              },
-              callbacks: {
-                onopen: () => {
-                  if (!settled) {
-                    settled = true;
-                    resolve();
-                  }
-                },
-                onmessage: (msg: any) => this.handleServerMessage(msg),
-                onerror: (ev: any) => {
-                  if (!settled) {
-                    settled = true;
-                    reject(ev?.error || new Error("Live socket error"));
-                  } else if (!this.closed) {
-                    this.callbacks.onError("Gemini Live connection interrupted");
-                  }
-                },
-                onclose: () => {
-                  if (!settled) {
-                    settled = true;
-                    reject(new Error("Live socket closed before opening"));
-                  }
-                },
-              },
-            });
-            this.session = session;
-            if (!settled) {
-              settled = true;
-              resolve();
-            }
-          } catch (e) {
-            if (!settled) {
-              settled = true;
-              reject(e);
-            }
-          }
-        });
-        lastErr = null;
-        break;
-      } catch (err) {
-        lastErr = err;
-        try {
-          this.session?.close();
-        } catch {}
-        this.session = null;
-      }
-    }
+    await this.openSocket(false);
 
-    if (lastErr || !this.session) {
-      throw lastErr || new Error("All Gemini Live models failed to connect");
-    }
-
-    // Start streaming 16kHz PCM mic chunks into the open Live session
+    // Start streaming 16kHz PCM mic chunks into the open Live session (kept alive across reconnects)
     const micCtx = new AudioCtxCtor();
     if (micCtx.state === "suspended") await micCtx.resume();
     this.micCtx = micCtx;
@@ -211,7 +151,7 @@ export class GeminiLiveCallSession {
     silentGain.gain.value = 0;
 
     processor.onaudioprocess = (ev) => {
-      if (this.closed || !this.session) return;
+      if (this.closed || !this.session || this.reconnecting) return;
       const input = ev.inputBuffer.getChannelData(0);
       if (!input || input.length === 0) return;
 
@@ -256,8 +196,145 @@ export class GeminiLiveCallSession {
     }
   }
 
+  private async openSocket(isResume: boolean): Promise<void> {
+    if (!this.connectParams || this.closed) return;
+    const params = this.connectParams;
+    let activeToken = params.token;
+    if (isResume && params.onRefreshToken) {
+      const fresh = await params.onRefreshToken().catch(() => null);
+      if (fresh) {
+        activeToken = fresh;
+        params.token = fresh;
+      }
+    }
+
+    const ai = new GoogleGenAI({
+      apiKey: activeToken,
+      httpOptions: { apiVersion: "v1alpha" },
+    });
+
+    const modelsToTry =
+      isResume && this.activeModel
+        ? [this.activeModel, ...params.models.filter((m) => m !== this.activeModel)]
+        : params.models;
+
+    let lastErr: any = null;
+    for (const model of modelsToTry) {
+      if (this.closed) return;
+      try {
+        await new Promise<void>(async (resolve, reject) => {
+          let settled = false;
+          try {
+            const session = await ai.live.connect({
+              model,
+              config: {
+                responseModalities: [Modality.AUDIO],
+                speechConfig: {
+                  voiceConfig: {
+                    prebuiltVoiceConfig: { voiceName: params.voiceName },
+                  },
+                },
+                contextWindowCompression: { slidingWindow: {} },
+                sessionResumption: this.resumptionHandle
+                  ? { handle: this.resumptionHandle }
+                  : {},
+                inputAudioTranscription: {},
+                outputAudioTranscription: {},
+                systemInstruction: params.systemInstruction,
+              },
+              callbacks: {
+                onopen: () => {
+                  if (!settled) {
+                    settled = true;
+                    resolve();
+                  }
+                },
+                onmessage: (msg: any) => this.handleServerMessage(msg),
+                onerror: (ev: any) => {
+                  if (!settled) {
+                    settled = true;
+                    reject(ev?.error || new Error("Live socket error"));
+                  } else if (!this.closed) {
+                    void this.attemptResume();
+                  }
+                },
+                onclose: () => {
+                  if (!settled) {
+                    settled = true;
+                    reject(new Error("Live socket closed before opening"));
+                  } else if (!this.closed && !this.reconnecting) {
+                    void this.attemptResume();
+                  }
+                },
+              },
+            });
+            this.session = session;
+            this.activeModel = model;
+            if (!settled) {
+              settled = true;
+              resolve();
+            }
+          } catch (e) {
+            if (!settled) {
+              settled = true;
+              reject(e);
+            }
+          }
+        });
+        lastErr = null;
+        break;
+      } catch (err) {
+        lastErr = err;
+        try {
+          this.session?.close();
+        } catch {}
+        this.session = null;
+      }
+    }
+
+    if (lastErr || !this.session) {
+      throw lastErr || new Error("All Gemini Live models failed to connect");
+    }
+  }
+
+  private async attemptResume(): Promise<void> {
+    if (this.closed || this.reconnecting) return;
+    if (!this.resumptionHandle) {
+      this.callbacks.onError("Gemini Live session ended");
+      return;
+    }
+    this.reconnecting = true;
+    try {
+      try {
+        this.session?.close();
+      } catch {}
+      this.session = null;
+      await this.openSocket(true);
+      if (!this.closed) {
+        this.callbacks.onStateChange("listening");
+      }
+    } catch {
+      if (!this.closed) {
+        this.callbacks.onError("Gemini Live reconnect failed");
+      }
+    } finally {
+      this.reconnecting = false;
+    }
+  }
+
   private handleServerMessage(msg: any): void {
     if (this.closed) return;
+
+    if (msg?.sessionResumptionUpdate?.resumable && msg?.sessionResumptionUpdate?.newHandle) {
+      this.resumptionHandle = msg.sessionResumptionUpdate.newHandle;
+    }
+
+    // Server warning before scheduled WebSocket rotation -> reconnect transparently
+    if (msg?.goAway && this.resumptionHandle && !this.reconnecting) {
+      void this.attemptResume();
+      return;
+    }
+
     const sc = msg?.serverContent;
     if (!sc) return;
 

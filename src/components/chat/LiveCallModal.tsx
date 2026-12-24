@@ -560,6 +560,16 @@ export function LiveCallModal({
             voiceName: cfg.voiceName,
             systemInstruction: cfg.systemInstruction,
             greetingPrompt,
+            onRefreshToken: async () => {
+              const r = await fetch("/api/live-token", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ personaId, conversationId }),
+              });
+              if (!r.ok) return null;
+              const d = await r.json().catch(() => null);
+              return typeof d?.token === "string" ? d.token : null;
+            },
           });
           if (!cancelled && openRef.current) {
             setMicPermissionTip(false);

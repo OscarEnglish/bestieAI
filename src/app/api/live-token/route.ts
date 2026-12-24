@@ -8,7 +8,7 @@ import { getGeminiApiKeys } from "@/lib/brain/sentiment";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export const GEMINI_LIVE_MODELS = [
+const GEMINI_LIVE_MODELS = [
   "gemini-2.5-flash-native-audio-preview-12-2025",
   "gemini-2.5-flash-native-audio-preview-09-2025",
   "gemini-live-2.5-flash-preview",
@@ -76,8 +76,8 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "No Gemini API keys configured" }, { status: 503 });
     }
 
-    const expireTime = new Date(Date.now() + 20 * 60 * 1000).toISOString();
-    const newSessionExpireTime = new Date(Date.now() + 2 * 60 * 1000).toISOString();
+    const expireTime = new Date(Date.now() + 120 * 60 * 1000).toISOString();
+    const newSessionExpireTime = new Date(Date.now() + 90 * 60 * 1000).toISOString();
 
     let tokenName: string | null = null;
     for (const apiKey of keys) {
@@ -88,7 +88,7 @@ export async function POST(req: NextRequest) {
         });
         const token = await ai.authTokens.create({
           config: {
-            uses: 3,
+            uses: 10,
             expireTime,
             newSessionExpireTime,
           },
