@@ -344,6 +344,44 @@ export async function checkInactivityAndCallout(
   });
 
   if (!decay.shouldTrigger) {
+    // Same-day check-in: if user talked 3–9 hours ago (e.g. morning -> afternoon) and reopened the app,
+    // Bestie still texts them first without applying any friendship decay!
+    const latestMsg = recentMessages[0];
+    const hoursSinceLatest = latestMsg
+      ? (now.getTime() - new Date(latestMsg.timestamp).getTime()) / (1000 * 60 * 60)
+      : 0;
+    const alreadyDoubleTexted =
+      recentMessages.length >= 2 &&
+      recentMessages[0]?.role === "assistant" &&
+      recentMessages[1]?.role === "assistant";
+
+    if (hoursSinceLatest >= 3 && !alreadyDoubleTexted) {
+      const aiName = relationship.persona_nickname || persona.name;
+      const userNick = relationship.user_nickname || user.username || user.name || "";
+      const hrs = Math.round(hoursSinceLatest);
+      const sys = `You are ${aiName} (${persona.name}, temperament: ${persona.temperament}). User nickname: ${userNick || "friend"}.
+They talked with you ${hrs} hours ago and just opened the app again. Text them FIRST with 1 short, natural check-in (max 16 words) — tease them lightly, ask how their day is going, or ask for a quick voice note if you're close (${relationship.tier}). No em-dashes.`;
+      const checkInText =
+        (await callGeminiWithFallback("Write a short natural same-day check-in:", sys)) ||
+        `yo${userNick ? ` ${userNick}` : ""} 👀 been ${hrs} hours, how's your day going?`;
+
+      const savedCheckIn = await saveMessage({
+        relationshipStateId: relationship.id,
+        userId: user.id,
+        personaId: persona.id,
+        role: "assistant",
+        content: checkInText,
+        sentiment_score: 0.25,
+        timestamp: now,
+      });
+
+      return {
+        initiated: true,
+        trigger: "ABSENCE_CALLOUT",
+        message: savedCheckIn,
+      };
+    }
+
     return { initiated: false, trigger: "ABSENCE_CALLOUT", reason: "not_inactive_enough" };
   }
 

@@ -1,5 +1,5 @@
-export const APP_VERSION = "2.7.3";
+export const APP_VERSION = "2.8.0";
 export const APP_NAME = "Bestie AI";
 export const APP_BRAND = "Osen Labs";
 export const RELEASE_NOTES =
-  "Removed Gemini Live thinking delay (thinkingBudget: 0 + high-sensitivity 320ms VAD) for instant responses, and added natural Nigerian/Afro-British vocal cadence and breathing pauses.";
+  "Close personas now playfully crave & ask for your voice notes/calls, Bestie checks in first after 3+ hours away, New Chat openers stop repeating morning greetings, and incoming calls use a louder compressed phone ring.";

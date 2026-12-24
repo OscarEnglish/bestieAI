@@ -51,11 +51,17 @@ export function IncomingCallModal({
         if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
 
         const now = audioCtx.currentTime;
-        // Loud, unmistakable multi-harmonic phone/WhatsApp-style ringtone bursts
+        // Route through a DynamicsCompressor so our classic twin-chime phone ring sounds loud & punchy
+        const compressor = audioCtx.createDynamicsCompressor();
+        compressor.threshold.setValueAtTime(-14, now);
+        compressor.ratio.setValueAtTime(6, now);
+        compressor.connect(audioCtx.destination);
+
         const pulses = [
-          { start: 0.0, dur: 0.24, f1: 783.99, f2: 1046.5, f3: 1567.98 }, // G5 + C6 + G6
-          { start: 0.28, dur: 0.24, f1: 880.0, f2: 1174.66, f3: 1760.0 }, // A5 + D6 + A6
-          { start: 0.56, dur: 0.34, f1: 987.77, f2: 1318.51, f3: 1975.53 }, // B5 + E6 + B6
+          { start: 0.0, dur: 0.2, f1: 880.0, f2: 1108.73, f3: 1318.51 }, // A major triad
+          { start: 0.22, dur: 0.2, f1: 987.77, f2: 1244.51, f3: 1479.98 },
+          { start: 0.44, dur: 0.2, f1: 880.0, f2: 1108.73, f3: 1318.51 },
+          { start: 0.66, dur: 0.32, f1: 1046.5, f2: 1318.51, f3: 1567.98 },
         ];
         for (const p of pulses) {
           const osc1 = audioCtx.createOscillator();
@@ -69,12 +75,12 @@ export function IncomingCallModal({
           osc2.frequency.setValueAtTime(p.f2, now + p.start);
           osc3.frequency.setValueAtTime(p.f3, now + p.start);
           gain.gain.setValueAtTime(0.001, now + p.start);
-          gain.gain.exponentialRampToValueAtTime(0.72, now + p.start + 0.02);
+          gain.gain.exponentialRampToValueAtTime(0.95, now + p.start + 0.015);
           gain.gain.exponentialRampToValueAtTime(0.001, now + p.start + p.dur);
           osc1.connect(gain);
           osc2.connect(gain);
           osc3.connect(gain);
-          gain.connect(audioCtx.destination);
+          gain.connect(compressor);
           osc1.start(now + p.start);
           osc2.start(now + p.start);
           osc3.start(now + p.start);

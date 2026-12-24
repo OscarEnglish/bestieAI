@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedAppUser } from "@/lib/supabase/server";
-import { getFastTurnContext, saveMessage } from "@/lib/db/queries";
+import { getFastTurnContext, getRecentMessages, saveMessage } from "@/lib/db/queries";
 import { BESTIE_SYSTEM_PROMPT } from "@/lib/brain/bestiePrompt";
 import { CANDIDATE_MODELS, getGenAIClients } from "@/lib/brain/sentiment";
 
@@ -49,6 +49,19 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ initiated: false });
     }
 
+    // Check recent messages across ALL conversations with this persona so New Chat never repeats the same morning greeting
+    const priorRelMessages = await getRecentMessages(relationship.id, 6).catch(() => []);
+    const priorChronological = priorRelMessages.slice().reverse();
+    const lastPriorMsg = priorChronological[priorChronological.length - 1];
+    const minsSincePrior = lastPriorMsg
+      ? Math.round((Date.now() - new Date(lastPriorMsg.timestamp).getTime()) / (1000 * 60))
+      : null;
+    const talkedRecently = minsSincePrior !== null && minsSincePrior < 8 * 60;
+    const priorSnippet = priorChronological
+      .slice(-3)
+      .map((m) => `${m.role === "user" ? "User" : persona.name}: ${m.content.slice(0, 90)}`)
+      .join("\n");
+
     const userNickname = relationship.user_nickname || user.username || user.name || "";
     const now = new Date();
     let timeOfDay = "day";
@@ -84,6 +97,9 @@ export async function POST(req: NextRequest) {
         `You are ${persona.name}. ${userNickname ? `The user's nickname is ${userNickname}.` : ""}`,
         `Relationship tier: ${relationship.tier}. Local time for user: ${localClock || timeOfDay} (${timeOfDay}).`,
         memoryHint ? `Things you know about them (optional, use subtly only if natural):\n${memoryHint}` : "",
+        talkedRecently
+          ? `IMPORTANT: You ALREADY talked with them ${minsSincePrior} minutes ago today in a previous thread:\n${priorSnippet}\nDO NOT repeat "good morning", "glad you pulled up", or ask "how's your morning going?" again! Open with something completely different — tease them for starting a fresh chat, drop a random thought, ask a follow-up from earlier, or ask to hear their voice.`
+          : "",
         `Vibe for THIS opener: ${randomVibe}.`,
         "Send ONE fresh, spontaneous, human opening text (1-2 short lines max) to start the chat first.",
         "NEVER sound rigid, scripted, or like customer support ('How can I assist you today?', 'Welcome to Bestie AI!'). Keep it totally natural and varied every time.",
