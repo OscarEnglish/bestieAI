@@ -9,11 +9,14 @@ export const dynamic = "force-dynamic";
 
 function sanitizeSpeechText(raw: string): string {
   return raw
-    .replace(/```[\s\S]*?```/g, " code snippet ")
+    .replace(/```[\s\S]*?```/g, " code snippet. ")
     .replace(/\[\[VISUAL_CONTEXT:[\s\S]*?\]\]/g, "")
     .replace(/https?:\/\/\S+/g, " link ")
     .replace(/[*_`~#>]/g, "")
-    .replace(/[\p{Emoji_Presentation}\p{Extended_Pictographic}]/gu, "")
+    // Turn line breaks and ellipsis into natural spoken pauses before stripping emojis
+    .replace(/\n+/g, ". ")
+    .replace(/\.{2,}|—|–/g, ", ")
+    .replace(/\s*[\p{Emoji_Presentation}\p{Extended_Pictographic}]+\s*/gu, ", ")
     .replace(/\bidk\b/gi, "I don't know")
     .replace(/\bngl\b/gi, "not gonna lie")
     .replace(/\btbh\b/gi, "to be honest")
@@ -23,6 +26,9 @@ function sanitizeSpeechText(raw: string): string {
     .replace(/\bomw\b/gi, "on my way")
     .replace(/\bnvm\b/gi, "never mind")
     .replace(/\bimo\b/gi, "in my opinion")
+    .replace(/\bvn\b/gi, "voice note")
+    .replace(/\s*,\s*,+/g, ", ")
+    .replace(/^[,\s.]+|[,\s]+$/g, "")
     .replace(/\s{2,}/g, " ")
     .trim()
     .slice(0, 700);

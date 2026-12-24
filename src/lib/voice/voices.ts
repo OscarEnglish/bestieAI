@@ -64,7 +64,16 @@ export function shouldReplyWithVoiceNote(
   userSentAudio: boolean
 ): boolean {
   const cleanReply = (aiReply || "").trim();
-  if (!cleanReply || cleanReply.length > 360) return false;
+  const u = (userText || "").toLowerCase();
+  const askedForVn =
+    /\b(do|send|drop|make|record|give|try|run|shoot)\s+(me\s+)?(a|an|another|one|that|the)?\s*(voice\s*note|vn|audio\s*note)\b/.test(
+      u
+    ) ||
+    /\b(voice\s*note|vn)\s*(nah|pls|please|abeg|now|first)\b/.test(u) ||
+    /\b(reply|talk|speak|say\s+it)\s+(with|in)\s+(a\s+)?(voice\s*note|vn|voice|audio)\b/.test(u);
+
+  const maxLen = askedForVn ? 550 : 360;
+  if (!cleanReply || cleanReply.length > maxLen) return false;
   if (/```|https?:\/\/|^\s*[-*•\d]+\.\s/m.test(cleanReply)) return false;
 
   // Require enough actual speakable words (never turn emoji-only or 1-word gibberish into a VN)
@@ -75,10 +84,6 @@ export function shouldReplyWithVoiceNote(
     .trim();
   if (speakable.replace(/[^a-zA-Z0-9]/g, "").length < 8) return false;
 
-  const u = (userText || "").toLowerCase();
-  const askedForVn = /\b(send (me )?a (voice note|vn)|drop a (voice note|vn)|reply (with|in) (a )?(voice note|vn|voice)|use voice note)\b/.test(
-    u
-  );
   if (askedForVn) return true;
 
   if (userSentAudio) {

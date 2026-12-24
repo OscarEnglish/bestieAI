@@ -176,13 +176,13 @@ export function ChatHeader({
   return (
     <header
       style={{ paddingTop: "max(0.5rem, env(safe-area-inset-top))" }}
-      className={`min-h-[3.5rem] pb-2 px-4 ${theme.barBg} border-b border-white/10 flex items-center justify-between z-20 shrink-0 transition-colors duration-500`}
+      className={`min-h-[3.5rem] pb-2 px-3 sm:px-4 ${theme.barBg} border-b border-white/10 flex items-center justify-between gap-2 z-20 shrink-0 transition-colors duration-500`}
     >
-      {/* Left: Avatar, Name & Status */}
-      <div data-tour="header-profile" className="flex items-center gap-3 rounded-xl">
-        <div className="relative">
+      {/* Left: Avatar, Name & Status (WhatsApp-clean, never overflows) */}
+      <div data-tour="header-profile" className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1 rounded-xl">
+        <div className="relative shrink-0">
           <div
-            className={`w-10 h-10 rounded-full flex items-center justify-center text-lg shadow-md transition-colors ${
+            className={`w-9 h-9 sm:w-10 sm:h-10 rounded-full flex items-center justify-center text-lg shadow-md transition-colors ${
               isAngry
                 ? "bg-red-700 text-white ring-2 ring-red-500 animate-pulse"
                 : `bg-gradient-to-br ${AI_AVATARS[aiAvatar]?.bg || "from-emerald-500 to-teal-700"} text-white`
@@ -191,21 +191,21 @@ export function ChatHeader({
             {AI_AVATARS[aiAvatar]?.emoji || "🧸"}
           </div>
           <span
-            className={`absolute bottom-0 right-0 w-3 h-3 rounded-full border-2 border-[#202c33] ${
+            className={`absolute bottom-0 right-0 w-2.5 h-2.5 sm:w-3 sm:h-3 rounded-full border-2 border-[#202c33] ${
               isAngry ? "bg-red-500" : "bg-emerald-400"
             }`}
           />
         </div>
 
-        <div>
-          <div className="flex items-center gap-2">
-            <h1 className="text-sm font-semibold text-[#e9edef] leading-tight">
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <h1 className="text-sm font-semibold text-[#e9edef] leading-tight truncate">
               {personaNickname || persona?.name || "Bestie AI"}
             </h1>
 
-            {/* Persona Switcher Quick Dropdown */}
+            {/* Persona Switcher on larger screens only; mobile uses the ⋮ menu */}
             {allPersonas.length > 1 && (
-              <div className="relative group">
+              <div className="relative group hidden md:block shrink-0">
                 <select
                   value={persona?.id || ""}
                   onChange={(e) => {
@@ -224,36 +224,34 @@ export function ChatHeader({
                 <ChevronDown className="w-2.5 h-2.5 text-emerald-400 absolute right-1 top-1.5 pointer-events-none" />
               </div>
             )}
-
-            {/* Tier Badge (Strictly tier text, numeric score is completely hidden) */}
-            <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-emerald-950/70 border border-emerald-500/40 text-emerald-300">
-              {tier}
-            </span>
-
-            {streakDays > 0 && (
-              <span
-                title={`${streakDays}-day chat streak`}
-                className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-amber-950/70 border border-amber-500/40 text-amber-300"
-              >
-                🔥 {streakDays}d
-              </span>
-            )}
           </div>
 
-          <p className="text-xs text-[#8696a0] leading-none mt-0.5">
-            {isAngry
-              ? "angry • cooling down..."
-              : isTyping
-              ? "typing..."
-              : isLocked
-              ? "locked out"
-              : "online"}
-          </p>
+          <div className="flex items-center gap-1.5 text-[11px] text-[#8696a0] leading-none mt-0.5 truncate">
+            <span>
+              {isAngry
+                ? "angry • cooling down"
+                : isTyping
+                ? "typing..."
+                : isLocked
+                ? "locked out"
+                : "online"}
+            </span>
+            <span>•</span>
+            <span className="text-emerald-300/90 font-medium">{tier}</span>
+            {streakDays > 0 && (
+              <>
+                <span>•</span>
+                <span title={`${streakDays}-day chat streak`} className="text-amber-300 font-semibold">
+                  🔥 {streakDays}d
+                </span>
+              </>
+            )}
+          </div>
         </div>
       </div>
 
-      {/* Right: Actions & Tools */}
-      <div ref={menuContainerRef} className="flex items-center gap-1 sm:gap-1.5 relative">
+      {/* Right: WhatsApp-tidy Actions (Call, New Chat, ⋮ Menu — everything else lives inside ⋮) */}
+      <div ref={menuContainerRef} className="flex items-center gap-0.5 sm:gap-1 relative shrink-0">
         {isAdmin && !hasGeminiKey && (
           <button
             onClick={onOpenKeyModal}
@@ -278,56 +276,53 @@ export function ChatHeader({
           </button>
         )}
 
-        {/* Previous Conversations Button */}
-        {onOpenConversations && (
-          <button
-            onClick={onOpenConversations}
-            title={`Conversations (${conversationsCount})`}
-            className="p-2 rounded-full text-zinc-400 hover:text-white hover:bg-white/10 transition-colors"
-          >
-            <History className="w-4 h-4" />
-          </button>
-        )}
-
         {/* New Chat Button */}
         {onNewChat && (
           <button
             onClick={onNewChat}
             title="Start New Conversation"
+            aria-label="Start New Conversation"
             className="p-2 rounded-full text-zinc-400 hover:text-white hover:bg-white/10 transition-colors"
           >
             <SquarePen className="w-4 h-4" />
           </button>
         )}
 
-        {/* Quick Dev Reset Button (Admin Only) */}
-        {isAdmin && (
-          <button
-            onClick={onReset}
-            disabled={resetting}
-            title="Dev Reset (Clear Cooldown & Reset Mood)"
-            className="p-2 rounded-full text-[#aebac1] hover:text-[#e9edef] hover:bg-[#374248] transition-colors"
-          >
-            <RotateCcw className={`w-4 h-4 text-red-400 ${resetting ? "animate-spin" : ""}`} />
-          </button>
-        )}
-
-        {/* More Menu Toggle */}
+        {/* More Menu Toggle (Always visible on every screen size) */}
         <button
           data-tour="menu-btn"
           onClick={() => setShowMenu((prev) => !prev)}
-          className="p-2 rounded-full text-[#aebac1] hover:text-[#e9edef] hover:bg-[#374248] transition-colors"
+          className="p-2 rounded-full text-[#aebac1] hover:text-[#e9edef] hover:bg-[#374248] transition-colors shrink-0"
           title="Settings & Tools"
+          aria-label="Settings & Tools"
         >
           <MoreVertical className="w-5 h-5" />
         </button>
 
         {/* Dropdown Menu */}
         {showMenu && (
-          <div className="absolute right-0 top-12 w-60 bg-[#233138] border border-[#2a3942] rounded-xl shadow-2xl py-2 z-50 animate-in fade-in zoom-in-95 duration-150">
+          <div className="absolute right-0 top-12 w-64 max-h-[80vh] overflow-y-auto bg-[#233138] border border-[#2a3942] rounded-xl shadow-2xl py-2 z-50 animate-in fade-in zoom-in-95 duration-150">
             <div className="px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#8696a0] border-b border-[#2a3942]">
               Bestie AI Options
             </div>
+
+            {/* Previous Conversations (moved inside ⋮ for tidy WhatsApp header) */}
+            {onOpenConversations && (
+              <button
+                type="button"
+                onClick={() => {
+                  onOpenConversations();
+                  setShowMenu(false);
+                }}
+                className="w-full px-3 py-2 text-left text-xs text-[#e9edef] hover:bg-[#111b21] flex items-center justify-between transition-colors border-b border-[#2a3942]"
+              >
+                <span className="flex items-center gap-2.5">
+                  <History className="w-4 h-4 text-emerald-400" />
+                  <span>Previous Conversations</span>
+                </span>
+                <span className="text-[10px] font-mono text-zinc-400">{conversationsCount}</span>
+              </button>
+            )}
 
             {/* Persona Switcher */}
             {allPersonas.length > 1 && (
