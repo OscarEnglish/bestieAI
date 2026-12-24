@@ -111,6 +111,7 @@ export default function BestieChatPage() {
 
   const [loading, setLoading] = useState(false);
   const [isTyping, setIsTyping] = useState(false);
+  const [isRecordingAudio, setIsRecordingAudio] = useState(false);
   const [researchStatus, setResearchStatus] = useState<string | null>(null);
   const [initialLoading, setInitialLoading] = useState(true);
   const [resetting, setResetting] = useState(false);
@@ -1005,6 +1006,7 @@ export default function BestieChatPage() {
                 : streamMsgId;
               if (singleItem && finalText && shouldReplyWithVoiceNote(singleItem.content, finalText, false)) {
                 const vp = getPersonaVoiceProfile(persona?.name);
+                setIsRecordingAudio(true);
                 fetch("/api/tts", {
                   method: "POST",
                   headers: { "Content-Type": "application/json" },
@@ -1027,7 +1029,8 @@ export default function BestieChatPage() {
                       )
                     );
                   })
-                  .catch(() => {});
+                  .catch(() => {})
+                  .finally(() => setIsRecordingAudio(false));
               }
             } else if (payload.type === "quota_exhausted") {
               activateQuotaLockout(payload.renew_at);
@@ -1211,6 +1214,8 @@ export default function BestieChatPage() {
           i === incomingReplies.length - 1 &&
           shouldReplyWithVoiceNote(userPromptText, replyItem.content, userSentAudio)
         ) {
+          setIsTyping(false);
+          setIsRecordingAudio(true);
           try {
             const ttsRes = await fetch("/api/tts", {
               method: "POST",
@@ -1228,7 +1233,9 @@ export default function BestieChatPage() {
                 };
               }
             }
-          } catch {}
+          } catch {} finally {
+            setIsRecordingAudio(false);
+          }
         }
 
         setIsTyping(false);
@@ -1840,6 +1847,7 @@ export default function BestieChatPage() {
           streakDays={streakDays}
           mood={mood}
           isTyping={isTyping}
+          isRecordingAudio={isRecordingAudio}
           isLocked={isLocked}
           isAdmin={isAdmin}
           hasGeminiKey={hasGeminiKey}
@@ -1968,6 +1976,7 @@ export default function BestieChatPage() {
           personaName={personaNickname || persona?.name || "Bestie AI"}
           isAngry={mood === "ANGRY"}
           isTyping={isTyping}
+          isRecordingAudio={isRecordingAudio}
           researchStatus={researchStatus}
           initialLoading={initialLoading}
           highlightedMessageId={highlightedMessageId}

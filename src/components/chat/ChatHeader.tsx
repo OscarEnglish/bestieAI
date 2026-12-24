@@ -41,6 +41,7 @@ export interface ChatHeaderProps {
   streakDays?: number;
   mood: "NEUTRAL" | "ANNOYED" | "ANGRY";
   isTyping: boolean;
+  isRecordingAudio?: boolean;
   isLocked: boolean;
   isAdmin?: boolean;
   hasGeminiKey: boolean;
@@ -79,6 +80,7 @@ export function ChatHeader({
   streakDays = 0,
   mood,
   isTyping,
+  isRecordingAudio = false,
   isLocked,
   isAdmin = false,
   hasGeminiKey,
@@ -227,9 +229,11 @@ export function ChatHeader({
           </div>
 
           <div className="flex items-center gap-1.5 text-[11px] text-[#8696a0] leading-none mt-0.5 truncate">
-            <span>
+            <span className={isRecordingAudio || isTyping ? "text-emerald-400 font-medium" : ""}>
               {isAngry
                 ? "angry • cooling down"
+                : isRecordingAudio
+                ? "recording audio..."
                 : isTyping
                 ? "typing..."
                 : isLocked
@@ -299,9 +303,9 @@ export function ChatHeader({
           <MoreVertical className="w-5 h-5" />
         </button>
 
-        {/* Dropdown Menu */}
+        {/* Dropdown Menu (compact half-height, scrollable for remaining options) */}
         {showMenu && (
-          <div className="absolute right-0 top-12 w-64 max-h-[80vh] overflow-y-auto bg-[#233138] border border-[#2a3942] rounded-xl shadow-2xl py-2 z-50 animate-in fade-in zoom-in-95 duration-150">
+          <div className="absolute right-0 top-12 w-64 max-h-[48vh] overflow-y-auto overscroll-contain bg-[#233138] border border-[#2a3942] rounded-xl shadow-2xl py-2 z-50 animate-in fade-in zoom-in-95 duration-150">
             <div className="px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#8696a0] border-b border-[#2a3942]">
               Bestie AI Options
             </div>
