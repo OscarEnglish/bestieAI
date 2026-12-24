@@ -992,11 +992,15 @@ export async function* generatePersonaResponseStream(params: {
           for await (const chunk of fallbackStream) {
             if (chunk.text) {
               emittedFallback = true;
+              anyChunkEmitted = true;
               yield chunk.text;
             }
           }
           if (emittedFallback) return;
         } catch (retryErr: any) {
+          if (anyChunkEmitted) {
+            return;
+          }
           if (isQuotaError(retryErr)) {
             sawQuotaError = true;
             retryDelayMs = retryDelayMs ?? extractRetryDelayMs(retryErr);

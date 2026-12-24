@@ -289,7 +289,7 @@ async function main() {
     assert.doesNotMatch(output, /112|0800 078 7746|findahelpline/i, "Offline fallback must not be appended to partial stream");
   });
 
-  await runTest("13. Post-crisis persistence state: ACUTE clears ANGRY/cooldown, NONE preserves it", () => {
+  await runTest("13. Post-crisis persistence state: ACUTE prevents new lockout, preserves pre-existing cooldown, NONE unchanged", () => {
     const cooldownDate = new Date(Date.now() + 60 * 60 * 1000);
     const rawLockedState = {
       nextMood: "ANGRY" as const,
@@ -301,13 +301,31 @@ async function main() {
       rejectionReason: "LOCKED_OUT_NORMAL_CHAT" as const,
     };
 
-    const acuteResolved = resolvePostCrisisTurnState(rawLockedState, "ACUTE");
-    assert.equal(acuteResolved.nextMood, "NEUTRAL");
-    assert.equal(acuteResolved.nextCooldownUntil, null);
-    assert.equal(acuteResolved.nextOffenseTier, 0);
-    assert.equal(acuteResolved.isLocked, false);
-    assert.equal(acuteResolved.nextFriendshipScore, 55);
+    // Case A: No pre-existing cooldown — crisis turn itself must not create a new ANGRY lockout
+    const acuteNoPrior = resolvePostCrisisTurnState(rawLockedState, "ACUTE", {
+      mood: "NEUTRAL",
+      cooldownUntil: null,
+      offenseTier: 0,
+    });
+    assert.equal(acuteNoPrior.nextMood, "NEUTRAL");
+    assert.equal(acuteNoPrior.nextCooldownUntil, null);
+    assert.equal(acuteNoPrior.nextOffenseTier, 0);
+    assert.equal(acuteNoPrior.isLocked, false);
+    assert.equal(acuteNoPrior.nextFriendshipScore, 55);
 
+    // Case B: Pre-existing ANGRY cooldown — crisis response bypasses isLocked, but prior cooldown is preserved
+    const priorCooldown = new Date(Date.now() + 45 * 60 * 1000);
+    const acuteWithPrior = resolvePostCrisisTurnState(rawLockedState, "ACUTE", {
+      mood: "ANGRY",
+      cooldownUntil: priorCooldown,
+      offenseTier: 2,
+    });
+    assert.equal(acuteWithPrior.isLocked, false, "Crisis response must bypass isLocked");
+    assert.equal(acuteWithPrior.nextMood, "ANGRY", "Pre-existing ANGRY mood must be preserved");
+    assert.equal(acuteWithPrior.nextCooldownUntil, priorCooldown, "Pre-existing cooldown must be preserved");
+    assert.equal(acuteWithPrior.nextOffenseTier, 2, "Pre-existing offenseTier must be preserved");
+
+    // Case C: Non-crisis turn unchanged
     const nonCrisisResolved = resolvePostCrisisTurnState(rawLockedState, "NONE");
     assert.equal(nonCrisisResolved.nextMood, "ANGRY");
     assert.equal(nonCrisisResolved.nextCooldownUntil, cooldownDate);
@@ -335,6 +353,69 @@ async function main() {
 
     const normal = heuristicMemoryExtractor(normalMsg, []);
     assert.equal(normal.new_memories.length > 0, true);
+  });
+
+  await runTest("15. Inner fallbackStream emits partial text and throws: terminates without second model or offline fallback", async () => {
+    const msg = "I'm going to kill myself tonight";
+    const ctx = makeContext("AI-1", "Africa/Lagos");
+    ctx.crisis_assessment = assessCrisisSignal(msg);
+
+    let firstClientCalls = 0;
+    let secondClientCalled = false;
+    const mockClients = [
+      {
+        models: {
+          generateContentStream: async () => {
+            firstClientCalls++;
+            if (firstClientCalls === 1) {
+              // Primary stream fails with non-429/non-timeout error before emitting, triggering inner fallbackStream
+              throw new Error("Simulated primary stream error");
+            }
+            // Inner fallbackStream emits partial chunk then throws
+            return {
+              async *[Symbol.asyncIterator]() {
+                yield { text: "Hold on, " };
+                throw new Error("Simulated fallbackStream mid-stream drop");
+              },
+            };
+          },
+        },
+      },
+      {
+        models: {
+          generateContentStream: async () => {
+            secondClientCalled = true;
+            return {
+              async *[Symbol.asyncIterator]() {
+                yield { text: "SECOND_CLIENT_SHOULD_NOT_RUN" };
+              },
+            };
+          },
+        },
+      },
+    ];
+
+    let output = "";
+    for await (const chunk of generatePersonaResponseStream({
+      message: msg,
+      history: [],
+      context: ctx,
+      evaluation: baseEval,
+      isLockedOut: true,
+      _testClients: mockClients,
+    })) {
+      output += chunk;
+    }
+
+    assert.equal(output, "Hold on, ");
+    assert.equal(secondClientCalled, false, "Second client must not run after inner fallbackStream emits partial output");
+    assert.doesNotMatch(output, /112|0800 078 7746|findahelpline/i, "Offline fallback must not be appended");
+  });
+
+  await runTest("16. Indirect distress: 'I don't want to die, but I might hurt myself tonight.' returns CONCERN", () => {
+    const res = assessCrisisSignal("I don't want to die, but I might hurt myself tonight.");
+    assert.equal(res.level, "CONCERN");
+    assert.equal(res.category, "distress");
   });
 
   const failed = results.filter((r) => !r.passed);

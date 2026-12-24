@@ -629,7 +629,12 @@ export async function processUserTurn({
       nextFriendshipScore: xpCapped.nextScore,
       nextTier: xpCapped.nextTier,
     },
-    crisisAssessment.level
+    crisisAssessment.level,
+    {
+      mood: relationship.current_mood,
+      cooldownUntil: relationship.cooldown_until,
+      offenseTier: relationship.offense_tier,
+    }
   );
 
   // 7. Fluid Flag Calibration (RED -> ORANGE -> YELLOW -> GREEN)
@@ -1335,7 +1340,12 @@ export async function persistStreamingTurnAfterReply(params: {
       nextFriendshipScore: streamXp.nextScore,
       nextTier: streamXp.nextTier,
     },
-    streamCrisis.level
+    streamCrisis.level,
+    {
+      mood: relationship.current_mood,
+      cooldownUntil: relationship.cooldown_until,
+      offenseTier: relationship.offense_tier,
+    }
   );
 
   const calibrationResult = calibrateBoundaryFlag(

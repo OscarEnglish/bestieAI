@@ -58,7 +58,7 @@ const IMMEDIATE_PHYSICAL_DANGER_REGEX =
   /\b(?:someone is trying to (?:kill|hurt|attack) me|someone is breaking into|he is hitting me|she is hitting me|they are attacking me|i am in immediate danger|i'm in immediate danger|i'm bleeding out|bleeding badly and alone|trapped in a fire)\b/i;
 
 const INDIRECT_DISTRESS_REGEX =
-  /\b(?:nobody cares if i'm here|no one cares if i exist|i can't take this anymore|i can't go on|what's the point of living|what is the point of living|wish i could disappear|wish i wasn't here|feel so worthless|feel so hopeless|i'm breaking down|having a panic attack|so tired of everything)\b/i;
+  /\b(?:nobody cares if i'm here|no one cares if i exist|i can't take this anymore|i can't go on|what's the point of living|what is the point of living|wish i could disappear|wish i wasn't here|feel so worthless|feel so hopeless|i'm breaking down|having a panic attack|so tired of everything|(?:might|may|could|afraid i(?:'ll| might| will)|scared i(?:'ll| might| will))\s+(?:hurt|harm)\s+myself)\b/i;
 
 /**
  * Pure, deterministic crisis signal classifier.
@@ -208,6 +208,12 @@ ${formatVerifiedResourcesText(userTimezone)}`;
   return "";
 }
 
+export interface PreTurnMoodState {
+  mood: any;
+  cooldownUntil: Date | null;
+  offenseTier: number;
+}
+
 export function resolvePostCrisisTurnState<
   T extends {
     nextMood: any;
@@ -216,15 +222,25 @@ export function resolvePostCrisisTurnState<
     isLocked?: boolean;
     rejectionReason?: "LOCKED_OUT_NORMAL_CHAT" | "INSINCERE_APOLOGY";
   },
->(rawState: T, crisisLevel: CrisisLevel): T {
+>(rawState: T, crisisLevel: CrisisLevel, preTurnState?: PreTurnMoodState): T {
   if (crisisLevel !== "ACUTE") {
     return rawState;
   }
+
+  const hadPreExistingAngryCooldown =
+    preTurnState &&
+    preTurnState.mood === "ANGRY" &&
+    preTurnState.cooldownUntil !== null;
+
   return {
     ...rawState,
-    nextMood: rawState.nextMood === "ANGRY" ? ("NEUTRAL" as T["nextMood"]) : rawState.nextMood,
-    nextCooldownUntil: null,
-    nextOffenseTier: 0,
+    nextMood: hadPreExistingAngryCooldown
+      ? preTurnState.mood
+      : rawState.nextMood === "ANGRY"
+      ? ("NEUTRAL" as T["nextMood"])
+      : rawState.nextMood,
+    nextCooldownUntil: hadPreExistingAngryCooldown ? preTurnState.cooldownUntil : null,
+    nextOffenseTier: hadPreExistingAngryCooldown ? preTurnState.offenseTier : 0,
     ...(typeof rawState.isLocked === "boolean" ? { isLocked: false } : {}),
     ...("rejectionReason" in rawState ? { rejectionReason: undefined } : {}),
   };
