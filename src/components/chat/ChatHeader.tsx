@@ -38,6 +38,7 @@ export interface ChatHeaderProps {
   allPersonas: PersonaInfo[];
   onSelectPersona: (persona: PersonaInfo) => void;
   tier: string;
+  streakDays?: number;
   mood: "NEUTRAL" | "ANNOYED" | "ANGRY";
   isTyping: boolean;
   isLocked: boolean;
@@ -75,6 +76,7 @@ export function ChatHeader({
   allPersonas,
   onSelectPersona,
   tier,
+  streakDays = 0,
   mood,
   isTyping,
   isLocked,
@@ -227,6 +229,15 @@ export function ChatHeader({
             <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-emerald-950/70 border border-emerald-500/40 text-emerald-300">
               {tier}
             </span>
+
+            {streakDays > 0 && (
+              <span
+                title={`${streakDays}-day chat streak`}
+                className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-amber-950/70 border border-amber-500/40 text-amber-300"
+              >
+                🔥 {streakDays}d
+              </span>
+            )}
           </div>
 
           <p className="text-xs text-[#8696a0] leading-none mt-0.5">

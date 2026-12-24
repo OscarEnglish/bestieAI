@@ -22,6 +22,7 @@ import {
   shouldProactiveDropVoiceNote,
 } from "@/lib/voice/voices";
 import { detectOpenLoopFromMessage, loadOpenLoop, saveOpenLoop, OpenLoopPlan } from "@/lib/brain/openLoopScheduler";
+import { isTierLevelUp, readDailyStreak, recordDailyStreak } from "@/lib/retention/bondStreak";
 import { ChatInput, PendingAttachment } from "@/components/chat/ChatInput";
 import { CHAT_THEMES, ChatThemeId } from "@/components/chat/themes";
 import { AI_AVATARS, AiAvatarId } from "@/components/chat/avatars";
@@ -97,6 +98,8 @@ export default function BestieChatPage() {
   const [input, setInput] = useState("");
   const [mood, setMood] = useState<"NEUTRAL" | "ANNOYED" | "ANGRY">("NEUTRAL");
   const [tier, setTier] = useState<string>("Acquaintance");
+  const [streakDays, setStreakDays] = useState<number>(0);
+  const prevTierRef = useRef<string | null>(null);
   const [cooldownUntil, setCooldownUntil] = useState<string | null>(null);
   const [offenseTier, setOffenseTier] = useState<number>(0);
   const [triggeredReason, setTriggeredReason] = useState<string | null>(null);
@@ -308,7 +311,10 @@ export default function BestieChatPage() {
 
       if (data.relationship) {
         setMood(data.relationship.current_mood || "NEUTRAL");
-        setTier(data.relationship.tier || "Acquaintance");
+        const initialTier = data.relationship.tier || "Acquaintance";
+        prevTierRef.current = initialTier;
+        setTier(initialTier);
+        setStreakDays(readDailyStreak(data.persona?.id));
         setCooldownUntil(data.relationship.cooldown_until || null);
         setOffenseTier(data.relationship.offense_tier || 0);
         if (data.relationship.ai_avatar && AI_AVATARS[data.relationship.ai_avatar as AiAvatarId]) {
@@ -822,6 +828,12 @@ export default function BestieChatPage() {
     setIsTyping(true);
     lastActivityTimeRef.current = Date.now();
 
+    const streak = recordDailyStreak(persona?.id);
+    setStreakDays(streak.count);
+    if (streak.incremented && streak.count >= 2) {
+      setToast(`🔥 ${streak.count}-day streak with ${personaNickname || persona?.name || "Bestie"}!`);
+    }
+
     const batch = [...outgoingQueueRef.current];
     outgoingQueueRef.current = [];
     const singleItem = batch.length === 1 ? batch[0] : null;
@@ -975,7 +987,12 @@ export default function BestieChatPage() {
               }
               if (payload.relationship) {
                 setMood(payload.relationship.current_mood || "NEUTRAL");
-                setTier(payload.relationship.tier || "Acquaintance");
+                const nextTier = payload.relationship.tier || "Acquaintance";
+                if (isTierLevelUp(prevTierRef.current, nextTier)) {
+                  setToast(`🎉 Bond Level Up! You & ${personaNickname || persona?.name || "Bestie"} are now ${nextTier}!`);
+                }
+                prevTierRef.current = nextTier;
+                setTier(nextTier);
                 setCooldownUntil(payload.relationship.cooldown_until || null);
                 setOffenseTier(payload.relationship.offense_tier || 0);
               }
@@ -1076,7 +1093,12 @@ export default function BestieChatPage() {
 
       if (data.relationship) {
         setMood(data.relationship.current_mood || "NEUTRAL");
-        setTier(data.relationship.tier || "Acquaintance");
+        const nextTier = data.relationship.tier || "Acquaintance";
+        if (isTierLevelUp(prevTierRef.current, nextTier)) {
+          setToast(`🎉 Bond Level Up! You & ${personaNickname || persona?.name || "Bestie"} are now ${nextTier}!`);
+        }
+        prevTierRef.current = nextTier;
+        setTier(nextTier);
         setCooldownUntil(data.relationship.cooldown_until || null);
         setOffenseTier(data.relationship.offense_tier || 0);
       }
@@ -1815,6 +1837,7 @@ export default function BestieChatPage() {
             loadChatData(p.id);
           }}
           tier={tier}
+          streakDays={streakDays}
           mood={mood}
           isTyping={isTyping}
           isLocked={isLocked}
