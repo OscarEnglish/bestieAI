@@ -1,19 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
 import { EdgeTTS } from "node-edge-tts";
 import { createClient } from "@/lib/supabase/server";
-import { getTtsVoiceOption } from "@/lib/voice/voices";
-import { getToneProsody } from "@/lib/voice/callTone";
+import { getTtsVoiceOption, VoiceEngine } from "@/lib/voice/voices";
+import { getToneProsody, normalizeCallTone } from "@/lib/voice/callTone";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-function sanitizeSpeechText(raw: string): string {
-  return raw
+function sanitizeSpeechText(raw: string, forElevenLabs = false): string {
+  let out = raw
     .replace(/```[\s\S]*?```/g, " code snippet. ")
     .replace(/\[\[VISUAL_CONTEXT:[\s\S]*?\]\]/g, "")
     .replace(/https?:\/\/\S+/g, " link ")
     .replace(/[*_`~#>]/g, "")
-    // Turn line breaks and ellipsis into natural spoken pauses before stripping emojis
     .replace(/\n+/g, ". ")
     .replace(/\.{2,}|—|–/g, ", ")
     .replace(/\s*[\p{Emoji_Presentation}\p{Extended_Pictographic}]+\s*/gu, ", ")
@@ -26,21 +25,71 @@ function sanitizeSpeechText(raw: string): string {
     .replace(/\bomw\b/gi, "on my way")
     .replace(/\bnvm\b/gi, "never mind")
     .replace(/\bimo\b/gi, "in my opinion")
-    .replace(/\bvn\b/gi, "voice note")
-    // Phonetic smoothing for common Nigerian/Pidgin words so neural voices don't spell/mangle them
-    .replace(/\bomo+\b/gi, "Aw-maw")
-    .replace(/\behn+\b/gi, "Eh")
-    .replace(/\babeg\b/gi, "ah-beg")
-    .replace(/\boya+\b/gi, "oh-yah")
-    .replace(/\bwetin\b/gi, "weh-tin")
-    .replace(/\bwahala\b/gi, "wah-hah-lah")
-    .replace(/\bsabi\b/gi, "sah-bi")
-    .replace(/\bjoor+\b/gi, "joh")
+    .replace(/\bvn\b/gi, "voice note");
+
+  // Edge TTS needs phonetic respelling for Nigerian slang; ElevenLabs handles natural spelling well
+  if (!forElevenLabs) {
+    out = out
+      .replace(/\bomo+\b/gi, "Aw-maw")
+      .replace(/\behn+\b/gi, "Eh")
+      .replace(/\babeg\b/gi, "ah-beg")
+      .replace(/\boya+\b/gi, "oh-yah")
+      .replace(/\bwetin\b/gi, "weh-tin")
+      .replace(/\bwahala\b/gi, "wah-hah-lah")
+      .replace(/\bsabi\b/gi, "sah-bi")
+      .replace(/\bjoor+\b/gi, "joh");
+  }
+
+  return out
     .replace(/\s*,\s*,+/g, ", ")
     .replace(/^[,\s.]+|[,\s]+$/g, "")
     .replace(/\s{2,}/g, " ")
     .trim()
     .slice(0, 700);
+}
+
+async function synthesizeWithElevenLabs(params: {
+  text: string;
+  voiceId: string;
+  tone: string;
+}): Promise<Buffer | null> {
+  const apiKey = process.env.ELEVENLABS_API_KEY?.trim();
+  if (!apiKey) return null;
+
+  const tone = normalizeCallTone(params.tone);
+  const stability = tone === "happy" || tone === "laughing" ? 0.35 : tone === "serious" ? 0.72 : 0.48;
+  const style = tone === "happy" || tone === "laughing" || tone === "angry" ? 0.45 : 0.2;
+
+  const res = await fetch(
+    `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(params.voiceId)}?output_format=mp3_44100_128`,
+    {
+      method: "POST",
+      headers: {
+        "xi-api-key": apiKey,
+        "Content-Type": "application/json",
+        Accept: "audio/mpeg",
+      },
+      body: JSON.stringify({
+        text: params.text,
+        model_id: process.env.ELEVENLABS_MODEL_ID?.trim() || "eleven_flash_v2_5",
+        voice_settings: {
+          stability,
+          similarity_boost: 0.78,
+          style,
+          use_speaker_boost: true,
+        },
+      }),
+      signal: AbortSignal.timeout(9000),
+    }
+  );
+
+  if (!res.ok) {
+    console.warn(`[/api/tts] ElevenLabs HTTP ${res.status}, falling back to Edge TTS`);
+    return null;
+  }
+
+  const ab = await res.arrayBuffer();
+  return ab.byteLength > 200 ? Buffer.from(ab) : null;
 }
 
 export async function POST(req: NextRequest) {
@@ -55,14 +104,49 @@ export async function POST(req: NextRequest) {
 
     const body = await req.json().catch(() => ({}));
     const rawText = typeof body?.text === "string" ? body.text : "";
-    const text = sanitizeSpeechText(rawText);
-    if (!text) {
+    const voiceOption = getTtsVoiceOption(typeof body?.voice === "string" ? body.voice : undefined);
+    const tone = typeof body?.tone === "string" ? body.tone : "neutral";
+    const requestedEngine: VoiceEngine = body?.engine === "edge" ? "edge" : "elevenlabs";
+
+    // Allow custom cloned ElevenLabs voice IDs via Vercel env vars
+    const elevenVoiceId =
+      voiceOption.gender === "female"
+        ? process.env.ELEVENLABS_FEMALE_VOICE_ID?.trim() || voiceOption.elevenVoiceId
+        : process.env.ELEVENLABS_MALE_VOICE_ID?.trim() || voiceOption.elevenVoiceId;
+
+    if (requestedEngine === "elevenlabs" && process.env.ELEVENLABS_API_KEY?.trim()) {
+      const elevenText = sanitizeSpeechText(rawText, true);
+      if (elevenText) {
+        try {
+          const elevenAudio = await synthesizeWithElevenLabs({
+            text: elevenText,
+            voiceId: elevenVoiceId,
+            tone,
+          });
+          if (elevenAudio) {
+            return new NextResponse(new Uint8Array(elevenAudio), {
+              status: 200,
+              headers: {
+                "Content-Type": "audio/mpeg",
+                "Cache-Control": "no-store",
+                "X-TTS-Engine": "elevenlabs",
+                "X-TTS-Voice": elevenVoiceId,
+              },
+            });
+          }
+        } catch (err: any) {
+          console.warn("[/api/tts] ElevenLabs error, falling back to Edge TTS:", err?.message || err);
+        }
+      }
+    }
+
+    // Edge TTS (selected explicitly OR automatic fallback when ElevenLabs key/quota is unavailable)
+    const edgeText = sanitizeSpeechText(rawText, false);
+    if (!edgeText) {
       return NextResponse.json({ error: "No speakable text provided" }, { status: 400 });
     }
 
-    const voiceOption = getTtsVoiceOption(typeof body?.voice === "string" ? body.voice : undefined);
-    const prosody = getToneProsody(typeof body?.tone === "string" ? body.tone : undefined);
-
+    const prosody = getToneProsody(tone);
     const tts = new EdgeTTS({
       voice: voiceOption.id,
       lang: voiceOption.lang,
@@ -74,29 +158,30 @@ export async function POST(req: NextRequest) {
     });
 
     const chunks: Buffer[] = [];
-    for await (const chunk of tts.streamAudio(text)) {
+    for await (const chunk of tts.streamAudio(edgeText)) {
       if (Buffer.isBuffer(chunk)) {
         chunks.push(chunk);
       }
     }
 
     if (chunks.length === 0) {
-      return NextResponse.json({ error: "Edge TTS returned empty audio" }, { status: 502 });
+      return NextResponse.json({ error: "TTS returned empty audio" }, { status: 502 });
     }
 
     const audioBuffer = Buffer.concat(chunks);
-    return new NextResponse(audioBuffer, {
+    return new NextResponse(new Uint8Array(audioBuffer), {
       status: 200,
       headers: {
         "Content-Type": "audio/mpeg",
         "Cache-Control": "no-store",
+        "X-TTS-Engine": "edge",
         "X-TTS-Voice": voiceOption.id,
       },
     });
   } catch (err: any) {
-    console.warn("[/api/tts] Edge TTS failed:", err?.message || err);
+    console.warn("[/api/tts] TTS failed:", err?.message || err);
     return NextResponse.json(
-      { error: "Edge TTS unavailable", detail: String(err?.message || "unknown").slice(0, 140) },
+      { error: "TTS unavailable", detail: String(err?.message || "unknown").slice(0, 140) },
       { status: 502 }
     );
   }

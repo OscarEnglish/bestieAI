@@ -3,7 +3,14 @@
 import React, { useEffect, useRef, useState, useCallback } from "react";
 import { PhoneOff, Mic, MicOff, Volume2, VolumeX } from "lucide-react";
 import { AI_AVATARS, AiAvatarId } from "./avatars";
-import { DEFAULT_TTS_VOICE, TTS_VOICES, getPersonaVoiceProfile } from "@/lib/voice/voices";
+import {
+  DEFAULT_TTS_VOICE,
+  TTS_VOICES,
+  getPersonaVoiceProfile,
+  VoiceEngine,
+  ENGINE_STORAGE_KEY,
+  getSavedVoiceEngine,
+} from "@/lib/voice/voices";
 import { CallTone, getToneProsody } from "@/lib/voice/callTone";
 import { ContinuousCallRecorder } from "@/lib/audio/wavRecorder";
 
@@ -91,7 +98,8 @@ export function LiveCallModal({
   const [audioBlocked, setAudioBlocked] = useState(false);
   const [micPermissionTip, setMicPermissionTip] = useState(false);
   const [selectedVoice, setSelectedVoice] = useState<string>(DEFAULT_TTS_VOICE);
-  const [voiceSource, setVoiceSource] = useState<"edge" | "browser" | null>(null);
+  const [voiceEngine, setVoiceEngine] = useState<VoiceEngine>("elevenlabs");
+  const [voiceSource, setVoiceSource] = useState<"elevenlabs" | "edge" | "browser" | null>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
   const elapsedSecRef = useRef(0);
   const callEndedReportedRef = useRef(false);
@@ -114,6 +122,7 @@ export function LiveCallModal({
   const mutedRef = useRef(muted);
   const speakerOnRef = useRef(speakerOn);
   const selectedVoiceRef = useRef(selectedVoice);
+  const voiceEngineRef = useRef(voiceEngine);
   const busyRef = useRef(false);
   const synthUnlockedRef = useRef(false);
   const callbacksRef = useRef({ personaId, conversationId, onTurnCompleted });
@@ -122,9 +131,11 @@ export function LiveCallModal({
   mutedRef.current = muted;
   speakerOnRef.current = speakerOn;
   selectedVoiceRef.current = selectedVoice;
+  voiceEngineRef.current = voiceEngine;
   callbacksRef.current = { personaId, conversationId, onTurnCompleted };
 
   useEffect(() => {
+    setVoiceEngine(getSavedVoiceEngine());
     const personaDefault = getPersonaVoiceProfile(personaName).voiceId;
     const perPersonaKey = `${VOICE_STORAGE_KEY}_${personaName || "default"}`;
     try {
@@ -312,11 +323,17 @@ export function LiveCallModal({
         const res = await fetch("/api/tts", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text: cleaned, voice: selectedVoiceRef.current, tone }),
+          body: JSON.stringify({
+            text: cleaned,
+            voice: selectedVoiceRef.current,
+            tone,
+            engine: voiceEngineRef.current,
+          }),
           signal: controller.signal,
         });
         if (token !== speechTokenRef.current) return;
         if (!res.ok) throw new Error(`tts_${res.status}`);
+        const usedEngine = res.headers.get("X-TTS-Engine") === "elevenlabs" ? "elevenlabs" : "edge";
         const blob = await res.blob();
         if (token !== speechTokenRef.current) return;
         if (!blob || blob.size < 200) throw new Error("tts_empty");
@@ -340,7 +357,7 @@ export function LiveCallModal({
           speakWithDevice();
         };
         player.src = url;
-        setVoiceSource("edge");
+        setVoiceSource(usedEngine);
 
         try {
           await player.play();
@@ -550,6 +567,15 @@ export function LiveCallModal({
     } catch {}
   };
 
+  const handleEngineChange = (nextEngine: VoiceEngine) => {
+    unlockAudio();
+    setVoiceEngine(nextEngine);
+    voiceEngineRef.current = nextEngine;
+    try {
+      localStorage.setItem(ENGINE_STORAGE_KEY, nextEngine);
+    } catch {}
+  };
+
   const handleOrbTap = () => {
     unlockAudio();
     // Tap while AI is speaking -> interrupt & start listening immediately (like ChatGPT!)
@@ -603,7 +629,20 @@ export function LiveCallModal({
         <p className="text-xs font-mono text-zinc-400">
           {mins}:{secs} • {statusText[callState]}
         </p>
-        <div className="pt-1 flex items-center justify-center gap-2">
+        <div className="pt-1 flex flex-wrap items-center justify-center gap-1.5">
+          <select
+            value={voiceEngine}
+            onChange={(e) => handleEngineChange(e.target.value as VoiceEngine)}
+            aria-label="Choose voice engine"
+            className="bg-white/10 hover:bg-white/15 border border-white/15 rounded-full px-2.5 py-1 text-[11px] font-medium text-sky-200 outline-none cursor-pointer"
+          >
+            <option value="elevenlabs" className="bg-[#111b21] text-white">
+              ElevenLabs
+            </option>
+            <option value="edge" className="bg-[#111b21] text-white">
+              Edge TTS
+            </option>
+          </select>
           <select
             value={selectedVoice}
             onChange={(e) => handleVoiceChange(e.target.value)}
@@ -618,7 +657,7 @@ export function LiveCallModal({
           </select>
           {voiceSource && (
             <span className="text-[10px] px-2 py-0.5 rounded-full bg-white/5 border border-white/10 text-zinc-400">
-              {voiceSource === "edge" ? "Edge HD" : "Device"}
+              {voiceSource === "elevenlabs" ? "ElevenLabs" : voiceSource === "edge" ? "Edge HD" : "Device"}
             </span>
           )}
         </div>

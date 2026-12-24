@@ -2,6 +2,7 @@
 
 import React, { useState, useRef, useEffect } from "react";
 import { Play, Pause, Loader2, Mic } from "lucide-react";
+import { getSavedVoiceEngine } from "@/lib/voice/voices";
 
 export interface AiVoiceNotePlayerProps {
   text: string;
@@ -50,7 +51,7 @@ export function AiVoiceNotePlayer({
         const res = await fetch("/api/tts", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text, voice: voiceId }),
+          body: JSON.stringify({ text, voice: voiceId, engine: getSavedVoiceEngine() }),
         });
         if (!res.ok) throw new Error("Voice unavailable");
         const blob = await res.blob();

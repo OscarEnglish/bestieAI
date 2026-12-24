@@ -20,6 +20,7 @@ import {
   getPersonaVoiceProfile,
   shouldReplyWithVoiceNote,
   shouldProactiveDropVoiceNote,
+  getSavedVoiceEngine,
 } from "@/lib/voice/voices";
 import { detectOpenLoopFromMessage, loadOpenLoop, saveOpenLoop, OpenLoopPlan } from "@/lib/brain/openLoopScheduler";
 import { isTierLevelUp, readDailyStreak, recordDailyStreak } from "@/lib/retention/bondStreak";
@@ -605,7 +606,7 @@ export default function BestieChatPage() {
                 fetch("/api/tts", {
                   method: "POST",
                   headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({ text: proactiveMsg.content, voice: vp.voiceId }),
+                  body: JSON.stringify({ text: proactiveMsg.content, voice: vp.voiceId, engine: getSavedVoiceEngine() }),
                 })
                   .then((r) => (r.ok ? r.blob() : null))
                   .then((blob) => {
@@ -1010,7 +1011,7 @@ export default function BestieChatPage() {
                 fetch("/api/tts", {
                   method: "POST",
                   headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({ text: finalText, voice: vp.voiceId }),
+                  body: JSON.stringify({ text: finalText, voice: vp.voiceId, engine: getSavedVoiceEngine() }),
                 })
                   .then((r) => (r.ok ? r.blob() : null))
                   .then((blob) => {
@@ -1220,7 +1221,7 @@ export default function BestieChatPage() {
             const ttsRes = await fetch("/api/tts", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ text: replyItem.content, voice: voiceProfile.voiceId }),
+              body: JSON.stringify({ text: replyItem.content, voice: voiceProfile.voiceId, engine: getSavedVoiceEngine() }),
             });
             if (ttsRes.ok) {
               const blob = await ttsRes.blob();
@@ -1663,7 +1664,7 @@ export default function BestieChatPage() {
             fetch("/api/tts", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ text: loopMsg.content, voice: vp.voiceId }),
+              body: JSON.stringify({ text: loopMsg.content, voice: vp.voiceId, engine: getSavedVoiceEngine() }),
             })
               .then((r) => (r.ok ? r.blob() : null))
               .then((blob) => {

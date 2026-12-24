@@ -1,6 +1,6 @@
 {
   "name": "bestie-ai",
-  "version": "2.5.2",
+  "version": "2.6.0",
   "private": true,
   "scripts": {
     "dev": "next dev",

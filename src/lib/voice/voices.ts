@@ -1,5 +1,8 @@
+export type VoiceEngine = "elevenlabs" | "edge";
+
 export interface TtsVoiceOption {
   id: string;
+  elevenVoiceId: string;
   label: string;
   lang: string;
   shortLabel: string;
@@ -7,15 +10,66 @@ export interface TtsVoiceOption {
 }
 
 export const TTS_VOICES: TtsVoiceOption[] = [
-  { id: "en-NG-EzinneNeural", label: "Nigerian Female (Ezinne)", shortLabel: "NG • Female", lang: "en-NG", gender: "female" },
-  { id: "en-NG-AbeoNeural", label: "Nigerian Male (Abeo)", shortLabel: "NG • Male", lang: "en-NG", gender: "male" },
-  { id: "en-US-AriaNeural", label: "US Female (Aria)", shortLabel: "US • Female", lang: "en-US", gender: "female" },
-  { id: "en-US-GuyNeural", label: "US Male (Guy)", shortLabel: "US • Male", lang: "en-US", gender: "male" },
-  { id: "en-GB-SoniaNeural", label: "UK Female (Sonia)", shortLabel: "UK • Female", lang: "en-GB", gender: "female" },
-  { id: "en-GB-RyanNeural", label: "UK Male (Ryan)", shortLabel: "UK • Male", lang: "en-GB", gender: "male" },
+  {
+    id: "en-NG-EzinneNeural",
+    elevenVoiceId: "EXAVITQu4vr4xnSDxMaL", // Sarah (warm expressive female)
+    label: "Nigerian / Warm Female",
+    shortLabel: "NG • Female",
+    lang: "en-NG",
+    gender: "female",
+  },
+  {
+    id: "en-NG-AbeoNeural",
+    elevenVoiceId: "TX3LPaxmHKxFdv7VOQHJ", // Liam (warm natural male)
+    label: "Nigerian / Warm Male",
+    shortLabel: "NG • Male",
+    lang: "en-NG",
+    gender: "male",
+  },
+  {
+    id: "en-US-AriaNeural",
+    elevenVoiceId: "21m00Tcm4TlvDq8ikWAM", // Rachel (US female)
+    label: "US Female",
+    shortLabel: "US • Female",
+    lang: "en-US",
+    gender: "female",
+  },
+  {
+    id: "en-US-GuyNeural",
+    elevenVoiceId: "ErXwobaYiN019PkySvjV", // Antoni (US male)
+    label: "US Male",
+    shortLabel: "US • Male",
+    lang: "en-US",
+    gender: "male",
+  },
+  {
+    id: "en-GB-SoniaNeural",
+    elevenVoiceId: "Xb7hH8MSUJpSbSDYk0k2", // Alice (UK female)
+    label: "UK Female",
+    shortLabel: "UK • Female",
+    lang: "en-GB",
+    gender: "female",
+  },
+  {
+    id: "en-GB-RyanNeural",
+    elevenVoiceId: "JBFqnCBsd6RMkjVDRZzb", // George (UK male)
+    label: "UK Male",
+    shortLabel: "UK • Male",
+    lang: "en-GB",
+    gender: "male",
+  },
 ];
 
 export const DEFAULT_TTS_VOICE = "en-GB-RyanNeural";
+export const ENGINE_STORAGE_KEY = "bestie_tts_engine_v1";
+
+export function getSavedVoiceEngine(): VoiceEngine {
+  try {
+    const val = localStorage.getItem(ENGINE_STORAGE_KEY);
+    if (val === "edge" || val === "elevenlabs") return val;
+  } catch {}
+  return "elevenlabs";
+}
 
 export interface PersonaVoiceProfile {
   gender: "female" | "male";
@@ -24,9 +78,9 @@ export interface PersonaVoiceProfile {
 }
 
 /**
- * Maps each persona to its gender & default neural voice:
- * - AI-1 -> Lady (Female, UK Sonia neural voice)
- * - AI-2 -> Guy (Male, UK Ryan neural voice)
+ * Maps each persona to its gender & default voice:
+ * - AI-1 -> Lady (Female)
+ * - AI-2 -> Guy (Male)
  */
 export function getPersonaVoiceProfile(personaName?: string | null): PersonaVoiceProfile {
   const normalized = (personaName || "").trim().toUpperCase();
@@ -54,7 +108,7 @@ export function getTtsVoiceOption(voiceId?: string | null): TtsVoiceOption {
 
 /**
  * Decides organically whether Bestie AI should reply with a playable Voice Note or Text:
- * - Explicit request ("send a vn", "drop a voice note"): always voice note
+ * - Explicit request ("do a vn", "send me a vn"): always voice note
  * - Long/technical/code/link replies: always text
  * - User sent a voice note: natural ~55% voice note / ~45% text variation
  */
@@ -76,7 +130,6 @@ export function shouldReplyWithVoiceNote(
   if (!cleanReply || cleanReply.length > maxLen) return false;
   if (/```|https?:\/\/|^\s*[-*•\d]+\.\s/m.test(cleanReply)) return false;
 
-  // Require enough actual speakable words (never turn emoji-only or 1-word gibberish into a VN)
   const speakable = cleanReply
     .replace(/\[\[[^\]]+\]\]/g, "")
     .replace(/[\p{Emoji_Presentation}\p{Extended_Pictographic}]/gu, "")
@@ -92,10 +145,6 @@ export function shouldReplyWithVoiceNote(
   return false;
 }
 
-/**
- * Occasionally (~40%) turns a short proactive check-in or open-loop follow-up
- * into a surprise Voice Note so notifications feel alive and unpredictable.
- */
 export function shouldProactiveDropVoiceNote(aiReply: string): boolean {
   const cleanReply = (aiReply || "").trim();
   if (!cleanReply || cleanReply.length > 240) return false;
