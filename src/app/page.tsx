@@ -627,7 +627,7 @@ export default function BestieChatPage() {
                   })
                   .catch(() => {});
               }
-              // If user stays frozen on the app for 45s after check-in with no reply, AI rings them!
+              // If user stays frozen on the app for 3m 30s (210s) after check-in with no reply, AI rings them!
               if (proactiveCallEscalateTimerRef.current) {
                 clearTimeout(proactiveCallEscalateTimerRef.current);
               }
@@ -639,13 +639,15 @@ export default function BestieChatPage() {
                   !hasUnsentInputRef.current &&
                   proactiveSentThisIdleRef.current
                 ) {
-                  setIncomingCall({
-                    id: `checkin-call-${Date.now()}`,
-                    triggerAt: Date.now(),
-                    reason: "Checking in on you since you went quiet 👀",
-                  });
+                  setIncomingCall((prev) =>
+                    prev ?? {
+                      id: `checkin-call-${Date.now()}`,
+                      triggerAt: Date.now(),
+                      reason: "Checking in on you since you went quiet 👀",
+                    }
+                  );
                 }
-              }, 45000);
+              }, 210000);
             }, 1000);
           }
         } catch (err) {
