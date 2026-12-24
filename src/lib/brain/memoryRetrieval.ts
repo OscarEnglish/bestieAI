@@ -69,8 +69,8 @@ export async function retrieveRelevantMemories(params: {
       userId,
       status: "ACTIVE",
     },
-    orderBy: [{ importance: "desc" }, { updatedAt: "desc" }],
-    take: 60,
+    orderBy: [{ updatedAt: "desc" }, { importance: "desc" }],
+    take: 300,
     select: {
       id: true,
       category: true,
@@ -114,7 +114,7 @@ export async function retrieveRelevantMemories(params: {
       currentLower
     );
   const asksAboutMemoryOrSelf =
-    /\b(remember|what do you know about me|my name|who am i|what did i tell you|remind me)\b/i.test(
+    /\b(remember|what do you know about me|my name|who am i|what did i tell you|what did i say|remind me|correct(?:ed|ion)?|clarif(?:y|ied)|changed my mind)\b/i.test(
       currentLower
     );
 
@@ -177,9 +177,17 @@ export async function retrieveRelevantMemories(params: {
       score += 4.5;
     }
 
-    // Explicit recall question ("what do you remember about me?")
+    // Explicit recall question ("what do you remember about me?" / "did I correct you?")
     if (asksAboutMemoryOrSelf) {
-      score += 3.5 + mem.importance * 0.5;
+      if (mem.category === "QUIRK") {
+        // Prevent large collections of legacy QUIRK rows from crowding out core personal memories
+        score += 1.5;
+      } else {
+        score += 3.5 + mem.importance * 0.5;
+        if (mem.previousFact) {
+          score += 1.5;
+        }
+      }
     }
 
     // Contextual memories from THIS active conversation get a small continuity boost
@@ -187,9 +195,14 @@ export async function retrieveRelevantMemories(params: {
       score += 2.5;
     }
 
-    // Slight tie-breaker for importance and recency (ONLY if already relevant!)
+    // Slight tie-breaker for importance, corrections, and recency (ONLY if already relevant!)
     if (score > 0) {
-      score += mem.importance * 0.35;
+      if (mem.category !== "QUIRK") {
+        score += mem.importance * 0.35;
+        if (mem.previousFact) {
+          score += 0.75;
+        }
+      }
       const ageDays = (Date.now() - new Date(mem.updatedAt).getTime()) / (1000 * 60 * 60 * 24);
       if (ageDays <= 7) score += 0.5;
     }

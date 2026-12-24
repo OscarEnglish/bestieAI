@@ -38,6 +38,7 @@ export interface ExtractedMemoryItem {
   importance: number; // 1-5
   keywords: string[];
   confidence: number;
+  is_correction?: boolean;
 }
 
 export interface UpdatedMemoryItem {
@@ -47,6 +48,7 @@ export interface UpdatedMemoryItem {
   certainty?: MemoryCertainty;
   importance?: number;
   keywords?: string[];
+  is_correction?: boolean;
 }
 
 export interface MemoryExtractionResult {
@@ -287,6 +289,35 @@ export function shouldSkipCrisisMemoryPersistence(text: string): boolean {
   return level === "ACUTE" || level === "CONCERN";
 }
 
+/**
+ * Detects whether a user turn explicitly corrects or clarifies a prior assumption/interpretation.
+ * Strips quoted speech and ignores hypothetical framing to avoid false positives.
+ */
+export function isExplicitCorrectionMessage(text: string): boolean {
+  const clean = text.trim();
+  if (!clean) return false;
+
+  // Strip quoted substrings (double quotes or single-quoted phrases, preserving contractions like don't)
+  const unquoted = clean
+    .replace(/"[^"\n]{3,}"/g, " ")
+    .replace(/(?:^|[\s:,(])'[^'\n]{3,}'/g, " ")
+    .trim();
+  if (!unquoted) return false;
+
+  if (/\b(hypothetically|imagine if|just kidding|jk|for example)\b/i.test(unquoted)) {
+    return false;
+  }
+
+  return (
+    /\b(?:that(?:'s| is) not what i meant|not what i meant|you misunderstood|you misinterpreted|let me (?:correct|clarify) that|to clarify what i (?:meant|said)|i never said i\b|i didn'?t say i\b|no,?\s+what i meant|what i actually meant|actually,?\s+(?:what )?i meant)\b/i.test(
+      unquoted
+    ) ||
+    /\bi don'?t see\b[^.!?\n]{2,80}\bas (?:enemies|opposites|mutually exclusive|contradictory|a trade-?off|a balancing act)\b/i.test(
+      unquoted
+    )
+  );
+}
+
 export async function syncUserMemories(params: {
   userId: string;
   userMessage: string;
@@ -313,11 +344,11 @@ export async function syncUserMemories(params: {
     return;
   }
 
-  // Fetch active user memories only
+  // Fetch active non-QUIRK user memories (QUIRK rows are not updated here and would crowd out older goals/facts)
   const existingMemories = await prisma.userMemory.findMany({
-    where: { userId, status: "ACTIVE" },
-    orderBy: { updatedAt: "desc" },
-    take: 40,
+    where: { userId, status: "ACTIVE", category: { not: MemoryCategory.QUIRK } },
+    orderBy: [{ updatedAt: "desc" }, { importance: "desc" }],
+    take: 100,
     select: { id: true, category: true, fact: true, certainty: true, importance: true },
   });
 
@@ -346,7 +377,17 @@ Analyze the user's latest message and extract ONLY genuinely useful, explicitly 
    - EPISODIC: significant life events, milestones, or notable experiences shared
    - PREFERENCE: how they want BestieAI to communicate/respond/explain, or strong personal likes/dislikes
    - CONTEXTUAL: short-term topic detail relevant mainly to this conversation
-6. UPDATES OVER DUPLICATES:
+6. IMPORTANCE SCALE (1 to 5 integer — NEVER use 0-1 decimals):
+   - 5: Core identity, major life goals, and explicit user corrections/clarifications to important personal facts or misunderstandings.
+   - 4: Active goals, ongoing projects, and strong preferences.
+   - 3: Moderately useful routines, episodic details, and general preferences.
+   - 1-2: Minor or low-value conversational details.
+7. USER AUTHORITY & CORRECTIONS (CRITICAL):
+   - The user's own statements, clarifications, and corrections ALWAYS take precedence over assistant interpretations.
+   - Never store a rejected assistant interpretation as an active fact.
+   - If the user explicitly corrects or clarifies a prior understanding or memory, update that existing memory in updated_memories with is_correction: true, certainty: "CONFIRMED", and importance: 5 (or 4-5).
+   - Set is_correction: true on a new_memories item ONLY if that specific item directly captures an explicit user correction/clarification of a prior misunderstanding (when no existing memory ID matched). Never set is_correction: true on unrelated facts, aspirations, or ordinary updates.
+8. UPDATES OVER DUPLICATES:
    - If the user updates a previous goal, project, or preference (e.g. previously "Planning to study software engineering" -> now "Focusing on cybersecurity"), put it in updated_memories with the existing memory's ID so the old fact is cleanly replaced!
    - If an old memory is now completely untrue/cancelled and not replaced, put its ID in superseded_ids.
    - If nothing worth remembering was shared in this turn, return empty arrays.
@@ -393,12 +434,19 @@ Return valid JSON matching the schema.`;
                           type: Type.STRING,
                           enum: ["CONFIRMED", "ASPIRATION", "OBSERVATION"],
                         },
-                        importance: { type: Type.NUMBER },
+                        importance: {
+                          type: Type.NUMBER,
+                          description: "Integer 1-5: 5=core identity/major life goals/explicit corrections, 4=active goals/projects/strong preferences, 3=moderate routines/episodic, 1-2=minor details. Never use 0-1 decimals.",
+                        },
                         keywords: {
                           type: Type.ARRAY,
                           items: { type: Type.STRING },
                         },
                         confidence: { type: Type.NUMBER },
+                        is_correction: {
+                          type: Type.BOOLEAN,
+                          description: "True ONLY if this specific new memory directly captures an explicit user correction or clarification of a prior misunderstanding.",
+                        },
                       },
                       required: ["category", "fact", "certainty", "importance", "keywords", "confidence"],
                     },
@@ -418,10 +466,17 @@ Return valid JSON matching the schema.`;
                           type: Type.STRING,
                           enum: ["CONFIRMED", "ASPIRATION", "OBSERVATION"],
                         },
-                        importance: { type: Type.NUMBER },
+                        importance: {
+                          type: Type.NUMBER,
+                          description: "Integer 1-5: 5=core identity/major life goals/explicit corrections, 4=active goals/projects/strong preferences, 3=moderate routines/episodic, 1-2=minor details.",
+                        },
                         keywords: {
                           type: Type.ARRAY,
                           items: { type: Type.STRING },
+                        },
+                        is_correction: {
+                          type: Type.BOOLEAN,
+                          description: "True ONLY if this specific update reflects an explicit user correction or clarification of a prior misunderstanding.",
                         },
                       },
                       required: ["id", "new_fact"],
@@ -457,9 +512,37 @@ Return valid JSON matching the schema.`;
     }
   }
 
+  await applyMemoryExtractionResult({
+    userId,
+    userMessage,
+    conversationId,
+    existingMemories,
+    result,
+  });
+}
+
+export interface ExistingMemorySnapshot {
+  id: string;
+  category: string;
+  fact: string;
+  certainty: string;
+  importance: number;
+}
+
+export async function applyMemoryExtractionResult(params: {
+  userId: string;
+  userMessage: string;
+  conversationId?: string | null;
+  existingMemories: ExistingMemorySnapshot[];
+  result: MemoryExtractionResult;
+  db?: Pick<typeof prisma, "userMemory">;
+}): Promise<void> {
+  const { userId, userMessage, conversationId, existingMemories, result, db = prisma } = params;
+  const turnHasCorrectionCue = isExplicitCorrectionMessage(userMessage);
+
   // 1. Mark superseded memories (preserves history in DB while excluding from active retrieval)
   if (Array.isArray(result.superseded_ids) && result.superseded_ids.length > 0) {
-    await prisma.userMemory.updateMany({
+    await db.userMemory.updateMany({
       where: {
         id: { in: result.superseded_ids },
         userId,
@@ -481,17 +564,29 @@ Return valid JSON matching the schema.`;
         ? MemoryCategory[upd.category as keyof typeof MemoryCategory] || undefined
         : undefined;
       const keywords = extractKeywordsFromText(cleanNewFact, upd.keywords || []);
+      const relatedToCorrectionTurn =
+        turnHasCorrectionCue &&
+        tokenOverlapRatio(existing.fact, userMessage) >= 0.25;
+      const isCorrection =
+        typeof upd.is_correction === "boolean"
+          ? upd.is_correction
+          : relatedToCorrectionTurn;
+      const parsedUpdImportance =
+        typeof upd.importance === "number"
+          ? Math.max(1, Math.min(5, Math.round(upd.importance)))
+          : undefined;
+      const resolvedImportance = isCorrection
+        ? Math.max(existing.importance ?? 1, parsedUpdImportance ?? 1, 4)
+        : parsedUpdImportance;
 
-      await prisma.userMemory.updateMany({
+      await db.userMemory.updateMany({
         where: { id: upd.id, userId },
         data: {
           fact: cleanNewFact,
           previousFact: existing.fact !== cleanNewFact ? existing.fact : undefined,
           ...(cat ? { category: cat } : {}),
-          ...(upd.certainty ? { certainty: upd.certainty } : {}),
-          ...(typeof upd.importance === "number"
-            ? { importance: Math.max(1, Math.min(5, Math.round(upd.importance))) }
-            : {}),
+          ...(upd.certainty ? { certainty: upd.certainty } : isCorrection ? { certainty: "CONFIRMED" } : {}),
+          ...(typeof resolvedImportance === "number" ? { importance: resolvedImportance } : {}),
           keywords,
           status: "ACTIVE",
         },
@@ -523,13 +618,19 @@ Return valid JSON matching the schema.`;
 
       if (nearMatch) {
         if (nearMatch.fact.toLowerCase() !== cleanFact.toLowerCase()) {
-          await prisma.userMemory.updateMany({
+          const nearMatchRelatedCorrection =
+            turnHasCorrectionCue && tokenOverlapRatio(nearMatch.fact, userMessage) >= 0.15;
+          const isNearMatchCorrection = Boolean(mem.is_correction) || nearMatchRelatedCorrection;
+          const resolvedImportance = isNearMatchCorrection
+            ? Math.max(nearMatch.importance ?? 1, importance, 4)
+            : importance;
+          await db.userMemory.updateMany({
             where: { id: nearMatch.id, userId },
             data: {
               fact: cleanFact,
               previousFact: nearMatch.fact,
-              certainty,
-              importance,
+              certainty: isNearMatchCorrection ? "CONFIRMED" : certainty,
+              importance: resolvedImportance,
               keywords,
             },
           });
@@ -537,14 +638,17 @@ Return valid JSON matching the schema.`;
         continue;
       }
 
-      const created = await prisma.userMemory.create({
+      // Only elevate brand-new memories when per-item is_correction is explicitly true
+      const isNewCorrection = Boolean(mem.is_correction);
+      const resolvedNewImportance = isNewCorrection ? Math.max(importance, 4) : importance;
+      const created = await db.userMemory.create({
         data: {
           userId,
           category: cat,
           fact: cleanFact,
-          certainty,
+          certainty: isNewCorrection ? "CONFIRMED" : certainty,
           status: "ACTIVE",
-          importance,
+          importance: resolvedNewImportance,
           keywords,
           sourceConversationId: cat === MemoryCategory.CONTEXTUAL ? conversationId || null : null,
           confidence: Math.max(0.1, Math.min(1.0, mem.confidence || 0.9)),
