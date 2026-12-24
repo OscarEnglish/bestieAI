@@ -1,6 +1,6 @@
 "use client";
 
-import { GoogleGenAI, Modality } from "@google/genai";
+import { GoogleGenAI, Modality, StartSensitivity, EndSensitivity } from "@google/genai";
 
 export interface GeminiLiveCallbacks {
   onStateChange: (state: "listening" | "speaking" | "thinking") => void;
@@ -254,13 +254,17 @@ export class GeminiLiveCallSession {
                     prebuiltVoiceConfig: { voiceName: params.voiceName },
                   },
                 },
+                thinkingConfig: { thinkingBudget: 0 },
                 contextWindowCompression: { slidingWindow: {} },
                 sessionResumption: this.resumptionHandle
                   ? { handle: this.resumptionHandle }
                   : {},
                 realtimeInputConfig: {
                   automaticActivityDetection: {
-                    silenceDurationMs: 450,
+                    startOfSpeechSensitivity: StartSensitivity.START_SENSITIVITY_HIGH,
+                    endOfSpeechSensitivity: EndSensitivity.END_SENSITIVITY_HIGH,
+                    prefixPaddingMs: 120,
+                    silenceDurationMs: 320,
                   },
                 },
                 inputAudioTranscription: {},

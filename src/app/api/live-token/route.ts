@@ -11,7 +11,6 @@ export const dynamic = "force-dynamic";
 const GEMINI_LIVE_MODELS = [
   "gemini-2.5-flash-native-audio-preview-12-2025",
   "gemini-2.5-flash-native-audio-preview-09-2025",
-  "gemini-live-2.5-flash-preview",
   "gemini-2.0-flash-live-001",
 ];
 
@@ -68,6 +67,7 @@ export async function POST(req: NextRequest) {
       memoryLines ? `Things you remember about ${userNickname}:\n${memoryLines}` : "",
       recentLines ? `Recent chat context:\n${recentLines}` : "",
       "Speak naturally like a real phone call: warm, reactive, expressive, concise (1-3 spoken sentences at a time), no markdown or lists. Respond right away when greeted.",
+      "VOCAL DELIVERY, BREATHING & ACCENT FLOW: Speak with a relaxed, natural Nigerian/Afro-British conversational cadence — NOT rushed, and NOT a flat robotic voice. Take tiny natural breaths and micro-pauses between phrases (for example: 'I dey... fine, how're you doing?' or 'Aw-maw... wait, serious?'). Vary your pitch and warmth like a real friend talking on the phone.",
       "Pronunciation tip: when using Nigerian slang like 'omo' or 'omor', pronounce it smoothly as 'aw-maw' (soft silent r), 'ehn' as 'eh', 'abeg' as 'ah-beg', and 'oya' as 'oh-yah'.",
     ]
       .filter(Boolean)

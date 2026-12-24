@@ -1,5 +1,5 @@
-export const APP_VERSION = "2.7.2";
+export const APP_VERSION = "2.7.3";
 export const APP_NAME = "Bestie AI";
 export const APP_BRAND = "Osen Labs";
 export const RELEASE_NOTES =
-  "Tuned Gemini Live speech detection (450ms fast turn response + 2048-sample frames), added MediaSession audio keepalive for background switching on Android/Desktop, and fixed 'omor' pronunciation.";
+  "Removed Gemini Live thinking delay (thinkingBudget: 0 + high-sensitivity 320ms VAD) for instant responses, and added natural Nigerian/Afro-British vocal cadence and breathing pauses.";
