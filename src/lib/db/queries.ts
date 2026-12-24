@@ -431,6 +431,10 @@ export async function getFastTurnContext(
         name: true,
         styleSummary: true,
         memories: {
+          where: {
+            status: "ACTIVE",
+            OR: [{ keywords: null }, { keywords: { not: NO_QUESTION_CONSTRAINT_KEYWORD } }],
+          },
           orderBy: { updatedAt: "desc" },
           take: 15,
         },
@@ -574,11 +578,80 @@ export async function updateDynamicBoundary(
 // USER MEMORY QUERIES
 // ==========================================
 
+export const NO_QUESTION_CONSTRAINT_KEYWORD = "__no_questions_constraint__";
+
 export async function getUserMemories(userId: string, take: number = 30) {
   return prisma.userMemory.findMany({
-    where: { userId, status: "ACTIVE" },
+    where: {
+      userId,
+      status: "ACTIVE",
+      OR: [{ keywords: null }, { keywords: { not: NO_QUESTION_CONSTRAINT_KEYWORD } }],
+    },
     orderBy: [{ importance: "desc" }, { updatedAt: "desc" }],
     take,
+  });
+}
+
+export async function getConversationNoQuestionConstraint(
+  userId: string,
+  conversationId: string
+): Promise<boolean> {
+  const row = await prisma.userMemory.findFirst({
+    where: {
+      userId,
+      category: MemoryCategory.CONTEXTUAL,
+      status: "ACTIVE",
+      sourceConversationId: conversationId,
+      keywords: NO_QUESTION_CONSTRAINT_KEYWORD,
+    },
+    select: { id: true },
+  });
+  return Boolean(row);
+}
+
+export async function setConversationNoQuestionConstraint(
+  userId: string,
+  conversationId: string,
+  active: boolean
+): Promise<void> {
+  if (active) {
+    const existing = await prisma.userMemory.findFirst({
+      where: {
+        userId,
+        category: MemoryCategory.CONTEXTUAL,
+        status: "ACTIVE",
+        sourceConversationId: conversationId,
+        keywords: NO_QUESTION_CONSTRAINT_KEYWORD,
+      },
+      select: { id: true },
+    });
+    if (!existing) {
+      await prisma.userMemory.create({
+        data: {
+          userId,
+          category: MemoryCategory.CONTEXTUAL,
+          fact: "User requested no questions in this conversation.",
+          certainty: "CONFIRMED",
+          status: "ACTIVE",
+          importance: 1,
+          keywords: NO_QUESTION_CONSTRAINT_KEYWORD,
+          sourceConversationId: conversationId,
+          confidence: 1.0,
+        },
+      });
+    }
+    return;
+  }
+
+  await prisma.userMemory.updateMany({
+    where: {
+      userId,
+      category: MemoryCategory.CONTEXTUAL,
+      status: "ACTIVE",
+      sourceConversationId: conversationId,
+      keywords: NO_QUESTION_CONSTRAINT_KEYWORD,
+    },
+    data: { status: "SUPERSEDED" },
   });
 }
 

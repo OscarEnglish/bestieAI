@@ -68,6 +68,7 @@ export async function retrieveRelevantMemories(params: {
     where: {
       userId,
       status: "ACTIVE",
+      OR: [{ keywords: null }, { keywords: { not: "__no_questions_constraint__" } }],
     },
     orderBy: [{ updatedAt: "desc" }, { importance: "desc" }],
     take: 300,

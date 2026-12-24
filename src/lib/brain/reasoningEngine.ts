@@ -38,6 +38,84 @@ export interface ReasoningPlan {
   useLiveSearch: boolean;
   /** Targeted Phase 8 system prompt block */
   guidanceBlock: string;
+  /** True when user explicitly asked BestieAI not to ask questions in this conversation */
+  noQuestionsActive: boolean;
+}
+
+type NoQuestionSignal = "ACTIVATE" | "DEACTIVATE" | "NEUTRAL";
+
+export function classifyNoQuestionTurn(text: string): NoQuestionSignal {
+  const clean = (text || "").trim();
+  if (!clean) return "NEUTRAL";
+
+  // Strip quoted substrings while preserving contractions (e.g. don't, it's)
+  const unquoted = clean
+    .replace(/"[^"\n]{2,}"/g, " ")
+    .replace(/(?:^|[\s:,(])'[^'\n]{2,}'/g, " ")
+    .trim();
+  if (!unquoted) return "NEUTRAL";
+
+  // Ignore hypothetical, joking, sarcastic, or third-party reported framing
+  if (
+    /\b(hypothetically|imagine if|what if someone|just kidding|jk|for example|suppose i said|sarcasm|not serious)\b/i.test(
+      unquoted
+    ) ||
+    /\b(?:he|she|they|my friend|someone|people|everyone|nobody|a friend)\s+(?:said|told me|asked me|always says|keeps saying|was like)\b/i.test(
+      unquoted
+    )
+  ) {
+    return "NEUTRAL";
+  }
+
+  // Explicit, direct user instructions not to ask questions (check BEFORE permission patterns)
+  if (
+    /\b(?:don'?t|do not|stop|quit|please don'?t|never|avoid)\s+ask(?:ing)?(?:\s+me)?\s+(?:any\s+)?(?:more\s+)?(?:follow[- ]?up\s+)?questions?\b/i.test(
+      unquoted
+    ) ||
+    /\b(?:no more(?: follow[- ]?up)? questions|stop with the questions|no follow[- ]?up questions|reply without(?: asking)? questions|respond without(?: asking)? questions|just (?:listen|respond|react|answer),?\s*(?:don'?t|do not|no)\s+ask(?:ing)?(?:\s+(?:me\s+)?(?:any\s+)?questions?)?|don'?t interrogate me|stop interviewing me)\b/i.test(
+      unquoted
+    ) ||
+    /^(?:please,?\s*)?no(?: follow[- ]?up)? questions(?:\s+please)?[.!]*$/i.test(unquoted)
+  ) {
+    return "ACTIVATE";
+  }
+
+  // Explicit permission to ask questions again
+  if (
+    /\b(?:you can|feel free to|it'?s (?:ok|okay|fine|alright) to|go ahead and|i'?m (?:ok|okay|fine) with you)\s+ask(?:ing)?(?:\s+me)?\s+(?:follow[- ]?up\s+)?questions?(?:\s+again)?\b/i.test(
+      unquoted
+    ) ||
+    /\b(?:ask me questions again|you can ask(?: me)? again|questions are (?:ok|okay|fine|welcome) again|ask away)\b/i.test(
+      unquoted
+    )
+  ) {
+    return "DEACTIVATE";
+  }
+
+  return "NEUTRAL";
+}
+
+/**
+ * Pure, deterministic, conversation-scoped resolver for explicit no-question requests.
+ * Scans chronological user turns in `history` followed by `currentMessage` until
+ * explicitly re-enabled or the conversation ends.
+ */
+export function resolveNoQuestionConstraint(
+  currentMessage: string,
+  history: ChatHistoryMessage[] = [],
+  persistedActive: boolean = false
+): boolean {
+  let active = persistedActive;
+  for (const item of history) {
+    if (item.role !== "user") continue;
+    const signal = classifyNoQuestionTurn(item.content || "");
+    if (signal === "ACTIVATE") active = true;
+    else if (signal === "DEACTIVATE") active = false;
+  }
+  const currentSignal = classifyNoQuestionTurn(currentMessage || "");
+  if (currentSignal === "ACTIVATE") active = true;
+  else if (currentSignal === "DEACTIVATE") active = false;
+  return active;
 }
 
 const CURRENT_INFO_REGEX =
@@ -73,11 +151,22 @@ export function buildReasoningPlan(params: {
   personaName?: string | null;
   history?: ChatHistoryMessage[];
   hasAttachments?: boolean;
+  crisisLevel?: "NONE" | "CONCERN" | "ACUTE";
+  persistedNoQuestions?: boolean;
 }): ReasoningPlan {
-  const { message, personaName, history = [], hasAttachments = false } = params;
+  const {
+    message,
+    personaName,
+    history = [],
+    hasAttachments = false,
+    crisisLevel = "NONE",
+    persistedNoQuestions = false,
+  } = params;
   const clean = (message || "").trim();
   const profile = getCharacterProfile(personaName);
   const isAI2 = profile.key === "AI-2";
+  const rawNoQuestions = resolveNoQuestionConstraint(clean, history, persistedNoQuestions);
+  const noQuestionsActive = crisisLevel === "NONE" && rawNoQuestions;
 
   const isClosure = CLOSURE_REGEX.test(clean);
   const isEmotional = EMOTIONAL_REGEX.test(clean);
@@ -145,7 +234,11 @@ export function buildReasoningPlan(params: {
     case "MATH_OR_LOGIC":
       intentRule = `- INTENT: MATH / LOGIC PROBLEM-SOLVING
   • Break the problem down carefully internally and double-check EVERY arithmetic step, unit, percentage, and constraint before stating your final answer.
-  • Watch for classic intuition traps, hidden constraints, or missing variables. If essential information is missing to compute a single answer, state what is missing and ask for it instead of guessing.
+  • Watch for classic intuition traps, hidden constraints, or missing variables. ${
+    noQuestionsActive
+      ? "If essential information is missing to compute a single answer, state what is missing plainly without asking the user a question."
+      : "If essential information is missing to compute a single answer, state what is missing and ask for it instead of guessing."
+  }
   • Present the conclusion clearly with concise, readable steps (never dump messy internal chain-of-thought).`;
       break;
     case "TECHNICAL_EXPLANATION":
@@ -172,7 +265,11 @@ export function buildReasoningPlan(params: {
     case "ADVICE_OR_OPINION":
       intentRule = `- INTENT: HONEST ADVICE / OPINION
   • Do NOT be a yes-man. Examine assumptions, surface real tradeoffs or blind spots, and give a genuine, reasoned take in your own character (${profile.key}).
-  • If crucial details are missing before giving solid advice, briefly ask 1 targeted clarifying question instead of giving generic advice.`;
+  • ${
+    noQuestionsActive
+      ? "If crucial details are missing, state the assumption or gap plainly without asking a question."
+      : "If crucial details are missing before giving solid advice, briefly ask 1 targeted clarifying question instead of giving generic advice."
+  }`;
       break;
     case "NATURAL_CLOSURE":
       intentRule = `- INTENT: NATURAL CONVERSATION CLOSURE
@@ -184,7 +281,11 @@ export function buildReasoningPlan(params: {
       break;
     case "DIRECT_QUESTION":
       intentRule = `- INTENT: DIRECT / SUBSTANTIVE QUESTION
-  • Check for false assumptions, ambiguity, or missing information first. If the question is under-specified or ambiguous, state what is unclear and ask a brief clarifying question rather than guessing.
+  • Check for false assumptions, ambiguity, or missing information first. ${
+    noQuestionsActive
+      ? "If the question is under-specified or ambiguous, state what is unclear plainly without asking the user a question."
+      : "If the question is under-specified or ambiguous, state what is unclear and ask a brief clarifying question rather than guessing."
+  }
   • Answer directly, accurately, and at the right level of detail—no fluff, no unnecessary recap, no forced Q&A loop.`;
       break;
     default:
@@ -205,7 +306,11 @@ ${personaReasoningVoice}
   1. **Check premises first:** Never accept a false assumption baked into a question—correct it clearly before answering.
   2. **Zero fabrication:** Never invent statistics, studies, quotes, dates, URLs, or events. If you don't know or lack sufficient information, say so plainly and separate what is known from what is uncertain.
   3. **Verify before asserting:** Double-check numbers, logic, and consistency with earlier messages in this conversation. Never expose raw internal reasoning or "chain of thought" labels.
-  4. **Calibrated length & clean endings:** Give short answers when a short answer is enough, structured depth when complexity requires it. Avoid repetitive openers, unnecessary summaries, generic motivational endings, and forced follow-up questions.`;
+  4. **Calibrated length & clean endings:** Give short answers when a short answer is enough, structured depth when complexity requires it. Avoid repetitive openers, unnecessary summaries, generic motivational endings, and forced follow-up questions.${
+    noQuestionsActive
+      ? `\n  5. **USER NO-QUESTION CONSTRAINT (ACTIVE):** The user explicitly asked you not to ask questions in this conversation. Do NOT ask the user any follow-up, rhetorical, or clarifying questions. Stay engaging through observations, reactions, humour, insights, perspectives, and conclusions.`
+      : ""
+  }`;
 
   return {
     intent,
@@ -213,5 +318,6 @@ ${personaReasoningVoice}
     temperature,
     useLiveSearch,
     guidanceBlock,
+    noQuestionsActive,
   };
 }

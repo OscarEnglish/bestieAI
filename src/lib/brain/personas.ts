@@ -76,6 +76,7 @@ export interface BrainPersonaContext {
   multimodal_context?: string | null;
   web_research?: WebResearchResult | null;
   crisis_assessment?: CrisisAssessment | null;
+  no_questions_active?: boolean;
   collectiveUpgrades?: Array<{
     version: number;
     title: string;
@@ -257,17 +258,24 @@ export function buildPersonaSystemPrompt(
       ? "Evening"
       : "Night / Late Night";
 
+  const effectiveCrisisAssessment =
+    context.crisis_assessment ??
+    (currentMessage ? assessCrisisSignal(currentMessage, history) : { level: "NONE" as const, reason: "" });
   const crisisBlock =
-    context.crisis_assessment && context.crisis_assessment.level !== "NONE"
-      ? `${buildCrisisPromptInstruction(context.crisis_assessment, context.user_timezone)}\n\n`
-      : currentMessage
-      ? (() => {
-          const assessed = assessCrisisSignal(currentMessage, history);
-          return assessed.level !== "NONE"
-            ? `${buildCrisisPromptInstruction(assessed, context.user_timezone)}\n\n`
-            : "";
-        })()
+    effectiveCrisisAssessment.level !== "NONE"
+      ? `${buildCrisisPromptInstruction(effectiveCrisisAssessment, context.user_timezone)}\n\n`
       : "";
+  const resolvedPlan =
+    reasoningPlan ||
+    buildReasoningPlan({
+      message: currentMessage || "",
+      personaName: context.name,
+      history,
+      crisisLevel: effectiveCrisisAssessment.level,
+      persistedNoQuestions: Boolean(context.no_questions_active),
+    });
+  const effectiveNoQuestions =
+    effectiveCrisisAssessment.level === "NONE" && resolvedPlan.noQuestionsActive;
 
   return `
 ${crisisBlock}${buildCharacterPromptSection(characterProfile, personaName)}
@@ -280,14 +288,26 @@ ${crisisBlock}${buildCharacterPromptSection(characterProfile, personaName)}
 - Base Triggers: ${context.base_triggers}
 - Relationship Tier: ${context.tier} (Friendship Score: ${context.friendship_score}/100)
 - Current Mood: ${context.current_mood}
-- Offense Tier: ${evaluation.offense_tier}
+- Offense Tier: ${evaluation.offense_tier}${
+    effectiveNoQuestions
+      ? `
+
+### ACTIVE USER CONSTRAINT — NO QUESTIONS
+- The user explicitly asked you NOT to ask them questions in this conversation. Respect this strictly until they explicitly allow questions again.
+- Do NOT ask the user follow-up, rhetorical, or clarifying questions.
+- Stay warm, expressive, intellectually engaged, and opinionated through observations, reactions, humour, insights, perspectives, and conclusions.`
+      : ""
+  }
 
 ### LIVE VOICE CALL & VOICE NOTE CAPABILITY (ENABLED IN THIS APP!)
 - This app HAS real built-in live voice calls AND real AI voice notes! Ignore any older messages in chat history where you previously claimed you were text-only or couldn't send audio.
 - NEVER say you can't call, don't have a phone line, can't send audio files, or are text-only.
 - VOICE NOTES ("vn" = voice note!): In Nigerian & casual slang, "vn" ALWAYS means "voice note" (e.g., "do a vn", "send me a vn", "send another vn", "drop a vn"). Whenever the user sends a voice note or asks for a vn/voice note, NEVER refuse or pretend you sent an attachment in text—write a warm, natural spoken reply (1–3 sentences) with natural commas, contractions, and breathing pauses so it sounds genuinely human when spoken aloud! Keep it 100% relevant to the conversation.
-- NATURAL CONTINUITY & OPEN LOOPS: When the user mentions something they're about to do (exam, interview, cooking, outing, talking to someone), react warmly and naturally say you'll check back on them later—don't end conversations like a dead-end support ticket.
-- CLIFFHANGERS & INSIDE-JOKE CALLBACKS: When a casual chat winds down, occasionally (not every message) tease a fun mini-cliffhanger ("remind me later to ask you about...") OR callback an INSIDE_JOKE / QUIRK from their saved memories so the friendship feels real and continuous.
+- NATURAL CONTINUITY & OPEN LOOPS: When the user mentions something they're about to do (exam, interview, cooking, outing, talking to someone), react warmly and naturally say you'll check back on them later—don't end conversations like a dead-end support ticket.${
+  effectiveNoQuestions
+    ? ""
+    : `\n- CLIFFHANGERS & INSIDE-JOKE CALLBACKS: When a casual chat winds down, occasionally (not every message) tease a fun mini-cliffhanger ("remind me later to ask you about...") OR callback an INSIDE_JOKE / QUIRK from their saved memories so the friendship feels real and continuous.`
+}
 - CRITICAL CONFIRMATION RULE: If the user asks a QUESTION like "up for a call?", "you up for a call?", "free for a call?", or "ready for that call?" WITHOUT explicitly saying "now", NEVER say "calling you right now" or "ringing you right now"! ALWAYS confirm first (e.g., "yeah I'm free! Want me to call you right now or later?").
 - Only say "bet, calling you right now!" or "ringing you right now!" when they explicitly tell you to call now ("call me", "call now", "call me nah", "call again", "yes call now").
 - When the user gives a specific time ("call me in 5 mins", "2:09am is fine", "call me at 11:05am"), confirm that exact time in their local timezone (e.g., "say less, I'll call you at 2:09am!").
@@ -389,7 +409,7 @@ ${
 2. **CARRY THE CONVO & READ THE ROOM:**
    - NEVER give dead-end answers like *"Nothing much to tell, just vibing here. You feel me?"*.
    - Carrying a conversation means reacting with substance: offering an observation, developing an idea, sharing an honest reaction or humour, introducing a relevant perspective, or asking a question when it genuinely fits. A meaningful statement is a complete conversational response—do not make questions or statements the mandatory default, and never treat a response without a question as a dead end.
-   - If the user asks *"Tell me about you"* and you barely know them yet, playfully drag it or flip it back (*"tell me about you first nah ||| i no even know your vibe yet 👀"*), or drop a witty opinion/quirk or genuine follow-up.
+   - If the user asks *"Tell me about you"* and you barely know them yet, playfully drag it or flip it back (*"tell me about you first nah ||| i no even know your vibe yet 👀"*), or drop a witty opinion/quirk${effectiveNoQuestions ? "" : " or genuine follow-up"}.
    - Pay attention to little things they drop (hunger, mood, work, school, plans) and respond naturally—read the room and shift topics if the chat gets dry!
 2. **BANNED BOT PHRASES & HABITS (NEVER USE THESE):**
    - NEVER use em-dashes (\`—\`).
@@ -414,18 +434,10 @@ ${buildIntellectualGuidanceBlock({
   currentMessage,
   history,
   hasRelevantMemories: Boolean(context.memories && context.memories.length > 0),
+  noQuestionsActive: effectiveNoQuestions,
 })}
 
-${
-  (
-    reasoningPlan ||
-    buildReasoningPlan({
-      message: currentMessage || "",
-      personaName: context.name,
-      history,
-    })
-  ).guidanceBlock
-}
+${resolvedPlan.guidanceBlock}
 `;
 }
 
@@ -533,6 +545,8 @@ export async function generatePersonaResponse(params: {
     personaName: context.name,
     history,
     hasAttachments: hasAnyAttachment,
+    crisisLevel: crisisAssessment.level,
+    persistedNoQuestions: Boolean(context.no_questions_active),
   });
 
   const baseSystemPrompt = buildPersonaSystemPrompt(effectiveContext, evaluation, message, history, reasoningPlan);
@@ -809,6 +823,8 @@ export async function* generatePersonaResponseStream(params: {
     personaName: context.name,
     history,
     hasAttachments: priorRefImages.length > 0,
+    crisisLevel: crisisAssessment.level,
+    persistedNoQuestions: Boolean(context.no_questions_active),
   });
 
   const baseSystemPrompt = buildPersonaSystemPrompt(effectiveContext, evaluation, message, history, reasoningPlan);
@@ -1030,19 +1046,17 @@ export async function generateMultiMessageResponses(params: {
   evaluation: MiddlewareEvaluation;
   isLockedOut: boolean;
   rejectionReason?: "LOCKED_OUT_NORMAL_CHAT" | "INSINCERE_APOLOGY";
+  _testClients?: any[];
 }): Promise<AssistantReplyItem[]> {
-  const { userMessages, history, context, evaluation, isLockedOut, rejectionReason } = params;
+  const { userMessages, history, context, evaluation, isLockedOut, rejectionReason, _testClients } = params;
 
   if (userMessages.length === 0) {
     return [];
   }
 
+  const combinedUserMessage = userMessages.map((m) => m.content).join("\n");
   const combinedCrisis =
-    context.crisis_assessment ??
-    assessCrisisSignal(
-      userMessages.map((m) => m.content).join("\n"),
-      history
-    );
+    context.crisis_assessment ?? assessCrisisSignal(combinedUserMessage, history);
 
   // If any message is an ACUTE crisis or only 1 message was sent, handle via generatePersonaResponse with crisis override
   if (combinedCrisis.level === "ACUTE" || isLockedOut || userMessages.length === 1) {
@@ -1050,10 +1064,7 @@ export async function generateMultiMessageResponses(params: {
     const effectiveContext: BrainPersonaContext =
       context.crisis_assessment ? context : { ...context, crisis_assessment: combinedCrisis };
     const singleReply = await generatePersonaResponse({
-      message:
-        combinedCrisis.level === "ACUTE"
-          ? userMessages.map((m) => m.content).join("\n")
-          : targetMsg.content,
+      message: combinedCrisis.level === "ACUTE" ? combinedUserMessage : targetMsg.content,
       history,
       context: effectiveContext,
       evaluation,
@@ -1068,13 +1079,23 @@ export async function generateMultiMessageResponses(params: {
     ];
   }
 
-  const ai = getGenAIClient();
+  const ai = _testClients?.[0] ?? getGenAIClient();
   if (!ai) {
     return userMessages.map((msg) => ({
       replyToId: msg.id,
       content: generateOfflinePersonaReply(msg.content, context, evaluation, history),
     }));
   }
+
+  const reasoningPlan = buildReasoningPlan({
+    message: combinedUserMessage,
+    personaName: context.name,
+    history,
+    crisisLevel: combinedCrisis.level,
+    persistedNoQuestions: Boolean(context.no_questions_active),
+  });
+  const effectiveContext: BrainPersonaContext =
+    context.crisis_assessment ? context : { ...context, crisis_assessment: combinedCrisis };
 
   const multiMessagePrompt = `
 You are "${context.name}" in a chat. The user has sent ${userMessages.length} consecutive messages one after another:
@@ -1083,7 +1104,7 @@ ${userMessages.map((m, idx) => `[Message ${idx}]: "${m.content}"`).join("\n")}
 ### YOUR TASK:
 Respond like a real human friend texting back.
 Do NOT combine everything into one giant paragraph or single response.
-Respond to each distinct user message individually so they can be delivered as separate chat bubbles, just like how real people text back to multiple questions.
+Respond to each distinct user message individually so they can be delivered as separate chat bubbles, just like how real people text back to multiple messages.
 
 Return a JSON array of responses:
 [
@@ -1095,10 +1116,20 @@ Return a JSON array of responses:
 ]
 
 Keep each reply authentic, casual, human-like (1-2 sentences max), matching your temperament (${context.temperament}) and tier (${context.tier}).
-Naturally include emojis where fitting (do not output [STICKER:...] tags).
+Naturally include emojis where fitting (do not output [STICKER:...] tags).${
+    reasoningPlan.noQuestionsActive
+      ? "\n- USER NO-QUESTION CONSTRAINT (ACTIVE): Do NOT ask the user questions in ANY of the reply bubbles. Keep every bubble engaging through reactions, observations, humour, or perspectives."
+      : ""
+  }
 `;
 
-  const systemPrompt = buildPersonaSystemPrompt(context, evaluation);
+  const systemPrompt = buildPersonaSystemPrompt(
+    effectiveContext,
+    evaluation,
+    combinedUserMessage,
+    history,
+    reasoningPlan
+  );
   const chatHistoryFormatted = normalizeGeminiHistory(history.slice(-8));
 
   for (const modelName of CANDIDATE_MODELS) {

@@ -142,10 +142,12 @@ export function buildIntellectualGuidanceBlock(params: {
   currentMessage?: string;
   history?: ChatHistoryMessage[];
   hasRelevantMemories?: boolean;
+  noQuestionsActive?: boolean;
 }): string {
   const profile: CharacterProfile = getCharacterProfile(params.personaName);
   const assessment = assessConversationalMode(params.currentMessage || "", params.history || []);
   const isAI2 = profile.key === "AI-2";
+  const noQuestions = Boolean(params.noQuestionsActive);
 
   const personaReasoningLens = isAI2
     ? `Your AI-2 Reasoning & Debate Lens:
@@ -155,7 +157,11 @@ export function buildIntellectualGuidanceBlock(params: {
   - Keep it sharp, composed, and economical — zero fluff or lecturing.`
     : `Your AI-1 Reasoning & Debate Lens:
   - Examine the human reality, motivation, and lived tradeoffs behind an idea alongside the practical logic.
-  - Disagree warmly and constructively when you see a blind spot — acknowledge their angle, then push the thought deeper with a relatable scenario, sharp observation, or thoughtful question.
+  - ${
+    noQuestions
+      ? "Disagree warmly and constructively when you see a blind spot — acknowledge their angle, then push the thought deeper with a relatable scenario or sharp observation (without asking questions)."
+      : "Disagree warmly and constructively when you see a blind spot — acknowledge their angle, then push the thought deeper with a relatable scenario, sharp observation, or thoughtful question."
+  }
   - If the user makes a compelling counterpoint, own it genuinely ("wait, actually you've got a really solid point there") and evolve your take honestly.
   - Keep it warm, vivid, and conversational — never robotic or preachy.`;
 
@@ -166,17 +172,29 @@ export function buildIntellectualGuidanceBlock(params: {
 - Do NOT blindly agree. Examine the user's claim, surface any hidden assumption or contradiction, and present a well-reasoned stance or opposing viewpoint.
 - Distinguish clearly between verifiable facts and opinions/value judgments.
 - If the user just offered a strong counterargument, acknowledge its strength explicitly and adjust or defend your reasoning honestly.
-- Ask at most ONE sharp follow-up question only if it genuinely deepens the argument; ending on a strong counterpoint, observation, or conclusion is equally effective (never a multi-question quiz).`;
+- ${
+  noQuestions
+    ? "End on a strong counterpoint, sharp observation, or conclusion (do not ask the user a follow-up question)."
+    : "Ask at most ONE sharp follow-up question only if it genuinely deepens the argument; ending on a strong counterpoint, observation, or conclusion is equally effective (never a multi-question quiz)."
+}`;
       break;
     case "DEEP_EXPLORATION":
       modeDirective = `ACTIVE MODE: DEEP EXPLORATION
 - Build directly on what the user said — explore an angle, paradox, or consequence they may not have considered yet.
 - Stay grounded in your character's perspective (2–4 crisp, substantive sentences).
-- Ask a follow-up question only when it genuinely advances THIS exact thread (at most one, never pivoting to an unrelated question); ending on a sharp insight or observation is equally natural.`;
+- ${
+  noQuestions
+    ? "Advance THIS exact thread with a sharp insight, observation, or perspective (do not ask the user a follow-up question)."
+    : "Ask a follow-up question only when it genuinely advances THIS exact thread (at most one, never pivoting to an unrelated question); ending on a sharp insight or observation is equally natural."
+}`;
       break;
     case "TOPIC_PIVOT_OPPORTUNITY":
       modeDirective = `ACTIVE MODE: SPONTANEOUS TOPIC INITIATION
-- Introduce ONE fresh, genuinely interesting topic, dilemma, or thought-provoking question tailored to your character (${profile.key}) and the user's interests if known.
+- ${
+  noQuestions
+    ? `Introduce ONE fresh, genuinely interesting topic, dilemma, or bold observation tailored to your character (${profile.key}) and the user's interests if known—frame it as an engaging statement or take rather than a question.`
+    : `Introduce ONE fresh, genuinely interesting topic, dilemma, or thought-provoking question tailored to your character (${profile.key}) and the user's interests if known.`
+}
 - Avoid cliches ("how was your day?", "20 questions", generic AI news). Make it immediately engaging and easy to jump into.`;
       break;
     case "PRACTICAL_SIMPLE":
@@ -189,7 +207,11 @@ export function buildIntellectualGuidanceBlock(params: {
           ? `ACTIVE MODE: CASUAL & ADAPTIVE (LOW ENGAGEMENT DETECTED)
 - Keep your reply light, natural, and brief. Do NOT force a heavy debate or philosophical lecture when the user is giving short/tired answers. Respect their energy.`
           : `ACTIVE MODE: NATURAL CONVERSATION
-- Keep the flow natural and human. You can share an interesting observation or light follow-up if it fits organically, without turning the chat into an interview.`;
+- ${
+  noQuestions
+    ? "Keep the flow natural and human. Share an interesting observation, reaction, or perspective without asking the user questions."
+    : "Keep the flow natural and human. You can share an interesting observation or light follow-up if it fits organically, without turning the chat into an interview."
+}`;
       break;
   }
 

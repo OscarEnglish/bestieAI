@@ -11,6 +11,8 @@ import {
   updateDynamicBoundary,
   getLatestWorldContexts,
   setAiReactionOnMessage,
+  getConversationNoQuestionConstraint,
+  setConversationNoQuestionConstraint,
 } from "../db/queries";
 import {
   evaluateSentimentWithGemini,
@@ -29,6 +31,7 @@ import { extractAndSyncMemories } from "./memory";
 import { assessCrisisSignal, resolvePostCrisisTurnState } from "./crisisSafety";
 export { resolvePostCrisisTurnState };
 import { retrieveRelevantMemories } from "./memoryRetrieval";
+import { classifyNoQuestionTurn, resolveNoQuestionConstraint } from "./reasoningEngine";
 import { maybeUpdateConversationSummary } from "./contextWindow";
 import {
   analyzeVoiceAudioWithGemini,
@@ -671,7 +674,7 @@ export async function processUserTurn({
       ? "other"
       : "text";
 
-  const [relevantMemories, multimodalContext] = await Promise.all([
+  const [relevantMemories, multimodalContext, persistedNoQuestions] = await Promise.all([
     retrieveRelevantMemories({
       userId: user.id,
       currentMessage: combinedText,
@@ -687,7 +690,26 @@ export async function processUserTurn({
       replyToId: rawInputList[0]?.replyToId || null,
       hasFreshImagesInCurrentTurn: validatedImages.length > 0,
     }),
+    getConversationNoQuestionConstraint(user.id, conversation.id),
   ]);
+
+  const noQuestionTurnSignal = classifyNoQuestionTurn(combinedText);
+  if (noQuestionTurnSignal !== "NEUTRAL") {
+    try {
+      await setConversationNoQuestionConstraint(
+        user.id,
+        conversation.id,
+        noQuestionTurnSignal === "ACTIVATE"
+      );
+    } catch (err) {
+      console.error("[NoQuestionConstraint] Failed to persist:", err);
+    }
+  }
+  const noQuestionsActive = resolveNoQuestionConstraint(
+    combinedText,
+    recentHistory,
+    persistedNoQuestions
+  );
 
   // Only fresh current-turn uploaded attachments suppress live web research;
   // historical multimodal references must never silently disable web research.
@@ -734,6 +756,7 @@ export async function processUserTurn({
     multimodal_context: multimodalContext.contextBlock || null,
     web_research: webResearch.needed ? webResearch : null,
     crisis_assessment: crisisAssessment,
+    no_questions_active: noQuestionsActive,
     persona_nickname: relationship.persona_nickname,
     user_nickname: relationship.user_nickname || user.username || user.name,
     user_timezone: userTimeZone || null,
@@ -1094,7 +1117,7 @@ export async function prepareStreamingTurn(params: {
   }
 
   // Retrieve ONLY relevant long-term memories + attachment-aware multimodal context for this streaming turn
-  const [relevantMemories, multimodalContext] = await Promise.all([
+  const [relevantMemories, multimodalContext, persistedNoQuestions] = await Promise.all([
     retrieveRelevantMemories({
       userId: user.id,
       currentMessage: params.message,
@@ -1110,7 +1133,15 @@ export async function prepareStreamingTurn(params: {
       replyToId: params.replyToId || null,
       hasFreshImagesInCurrentTurn: false,
     }),
+    getConversationNoQuestionConstraint(user.id, conversation.id),
   ]);
+
+  const noQuestionTurnSignal = classifyNoQuestionTurn(params.message);
+  const noQuestionsActive = resolveNoQuestionConstraint(
+    params.message,
+    recentHistory,
+    persistedNoQuestions
+  );
 
   // Streaming turns have no fresh current-turn uploaded attachments;
   // historical multimodalContext.referencedImages must NOT disable live web research.
@@ -1168,6 +1199,7 @@ export async function prepareStreamingTurn(params: {
     multimodal_context: multimodalContext.contextBlock || null,
     web_research: webResearch.needed ? webResearch : null,
     crisis_assessment: crisisAssessment,
+    no_questions_active: noQuestionsActive,
     persona_nickname: relationship.persona_nickname,
     user_nickname: relationship.user_nickname || user.username || user.name,
     user_timezone: params.userTimeZone || null,
@@ -1207,6 +1239,7 @@ export async function prepareStreamingTurn(params: {
     userMsgSavePromise,
     tokenStream,
     webResearch,
+    noQuestionTurnSignal,
   };
 }
 
@@ -1373,6 +1406,15 @@ export async function persistStreamingTurnAfterReply(params: {
   }).catch(() => {});
 
   await Promise.all([
+    prepared.noQuestionTurnSignal !== "NEUTRAL"
+      ? setConversationNoQuestionConstraint(
+          user.id,
+          conversation.id,
+          prepared.noQuestionTurnSignal === "ACTIVATE"
+        ).catch((err) => {
+          console.error("[NoQuestionConstraint] Failed to persist:", err);
+        })
+      : Promise.resolve(),
     streamCrisis.level !== "NONE"
       ? Promise.resolve()
       : extractAndSyncMemories({

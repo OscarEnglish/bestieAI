@@ -346,7 +346,12 @@ export async function syncUserMemories(params: {
 
   // Fetch active non-QUIRK user memories (QUIRK rows are not updated here and would crowd out older goals/facts)
   const existingMemories = await prisma.userMemory.findMany({
-    where: { userId, status: "ACTIVE", category: { not: MemoryCategory.QUIRK } },
+    where: {
+      userId,
+      status: "ACTIVE",
+      category: { not: MemoryCategory.QUIRK },
+      OR: [{ keywords: null }, { keywords: { not: "__no_questions_constraint__" } }],
+    },
     orderBy: [{ updatedAt: "desc" }, { importance: "desc" }],
     take: 100,
     select: { id: true, category: true, fact: true, certainty: true, importance: true },
