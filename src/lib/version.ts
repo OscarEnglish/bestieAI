@@ -1,5 +1,5 @@
-export const APP_VERSION = "2.8.0";
+export const APP_VERSION = "2.8.1";
 export const APP_NAME = "Bestie AI";
 export const APP_BRAND = "Osen Labs";
 export const RELEASE_NOTES =
-  "Close personas now playfully crave & ask for your voice notes/calls, Bestie checks in first after 3+ hours away, New Chat openers stop repeating morning greetings, and incoming calls use a louder compressed phone ring.";
+  "Background check-in push notifications now trigger after 2+ hours of silence (with 3h cooldown & 2-ping backoff) and save directly into your active conversation thread.";

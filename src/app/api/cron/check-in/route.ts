@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db/client";
 import { saveMessage } from "@/lib/db/queries";
 import { sendPushToUser, isPushConfigured } from "@/lib/push";
-import { getGenAIClient, CANDIDATE_MODELS } from "@/lib/brain/sentiment";
+import { getGenAIClients, CANDIDATE_MODELS } from "@/lib/brain/sentiment";
 import { evaluateCronAuthorization } from "@/lib/security/authGuards";
 
 /**
@@ -22,18 +22,18 @@ export async function GET(req: NextRequest) {
     }
 
     const now = new Date();
-    const fourHoursAgo = new Date(now.getTime() - 4 * 60 * 60 * 1000);
+    const twoHoursAgo = new Date(now.getTime() - 2 * 60 * 60 * 1000);
     const seventyTwoHoursAgo = new Date(now.getTime() - 72 * 60 * 60 * 1000);
-    const fourHoursCooldown = new Date(now.getTime() - 4 * 60 * 60 * 1000);
+    const threeHoursCooldown = new Date(now.getTime() - 3 * 60 * 60 * 1000);
 
-    // Find users who have an active push subscription and have been quiet 4–72 hours
+    // Find users who have an active push subscription and have been quiet 2–72 hours
     const candidates = await prisma.relationshipState.findMany({
       where: {
         last_user_message_at: {
-          lt: fourHoursAgo,
+          lt: twoHoursAgo,
           gt: seventyTwoHoursAgo,
         },
-        OR: [{ last_push_sent_at: null }, { last_push_sent_at: { lt: fourHoursCooldown } }],
+        OR: [{ last_push_sent_at: null }, { last_push_sent_at: { lt: threeHoursCooldown } }],
         user: {
           pushSubscriptions: { some: {} },
         },
@@ -41,6 +41,11 @@ export async function GET(req: NextRequest) {
       include: {
         user: { select: { id: true, username: true, name: true } },
         persona: { select: { id: true, name: true, temperament: true } },
+        conversations: {
+          orderBy: { lastMessageAt: "desc" },
+          take: 1,
+          select: { id: true },
+        },
         messages: {
           orderBy: { timestamp: "desc" },
           take: 2,
@@ -50,7 +55,7 @@ export async function GET(req: NextRequest) {
       take: 25,
     });
 
-    const ai = getGenAIClient();
+    const clients = getGenAIClients();
     let notified = 0;
 
     for (const rel of candidates) {
@@ -73,27 +78,30 @@ export async function GET(req: NextRequest) {
           ? `oh so you actually forgot about me today abi 👀 where you dey?`
           : `${userNick ? `${userNick} ` : ""}you went quiet since morning o, everything good?`;
 
-      if (ai) {
-        for (const model of CANDIDATE_MODELS) {
-          try {
-            const resp = await ai.models.generateContent({
-              model,
-              contents: [
-                {
-                  role: "user",
-                  parts: [
-                    {
-                      text: `The user (${userNick || "your friend"}) hasn't texted you in ${hoursAway} hours. Write 1 ultra-short WhatsApp check-in text (max 14 words) in character as ${aiName} (${rel.persona.temperament}). No quotes, no em-dashes.`,
-                    },
-                  ],
-                },
-              ],
-            });
-            if (resp.text?.trim()) {
-              bodyText = resp.text.trim().replace(/^["']|["']$/g, "");
-              break;
-            }
-          } catch {}
+      if (clients.length > 0) {
+        outer: for (const model of CANDIDATE_MODELS) {
+          for (const ai of clients) {
+            try {
+              const resp = await ai.models.generateContent({
+                model,
+                contents: [
+                  {
+                    role: "user",
+                    parts: [
+                      {
+                        text: `The user (${userNick || "your friend"}) hasn't texted you in ${hoursAway} hours. Write 1 ultra-short WhatsApp check-in text (max 14 words) in character as ${aiName} (${rel.persona.temperament}). No quotes, no em-dashes.`,
+                      },
+                    ],
+                  },
+                ],
+                config: { abortSignal: AbortSignal.timeout(7000) },
+              });
+              if (resp.text?.trim()) {
+                bodyText = resp.text.trim().replace(/^["']|["']$/g, "");
+                break outer;
+              }
+            } catch {}
+          }
         }
       }
 
@@ -108,6 +116,7 @@ export async function GET(req: NextRequest) {
           relationshipStateId: rel.id,
           userId: rel.userId,
           personaId: rel.personaId,
+          conversationId: rel.conversations[0]?.id ?? null,
           role: "assistant",
           content: bodyText,
           sentiment_score: 0.2,
