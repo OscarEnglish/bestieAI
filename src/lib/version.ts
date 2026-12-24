@@ -1,5 +1,5 @@
-export const APP_VERSION = "2.6.0";
+export const APP_VERSION = "2.6.1";
 export const APP_NAME = "Bestie AI";
 export const APP_BRAND = "Osen Labs";
 export const RELEASE_NOTES =
-  "Wired ElevenLabs as the primary ultra-natural voice engine (with Edge TTS selectable as an option + automatic fallback if ElevenLabs key/quota is unavailable).";
+  "Added comma-separated ElevenLabs multi-key rotation (ELEVENLABS_API_KEY / ELEVENLABS_API_KEYS) with automatic Edge TTS fallback.";

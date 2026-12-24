@@ -48,48 +48,78 @@ function sanitizeSpeechText(raw: string, forElevenLabs = false): string {
     .slice(0, 700);
 }
 
+function getElevenLabsApiKeys(): string[] {
+  const rawSources: string[] = [];
+  if (process.env.ELEVENLABS_API_KEYS) rawSources.push(process.env.ELEVENLABS_API_KEYS);
+  if (process.env.ELEVENLABS_API_KEY) rawSources.push(process.env.ELEVENLABS_API_KEY);
+  for (let i = 1; i <= 5; i++) {
+    const k = process.env[`ELEVENLABS_API_KEY_${i}`];
+    if (k) rawSources.push(k);
+  }
+  const seen = new Set<string>();
+  const keys: string[] = [];
+  for (const part of rawSources.join(",").split(/[,;\r\n\s]+/)) {
+    const k = part.trim().replace(/^["']|["']$/g, "");
+    if (!k || seen.has(k)) continue;
+    seen.add(k);
+    keys.push(k);
+  }
+  return keys;
+}
+
 async function synthesizeWithElevenLabs(params: {
   text: string;
   voiceId: string;
   tone: string;
 }): Promise<Buffer | null> {
-  const apiKey = process.env.ELEVENLABS_API_KEY?.trim();
-  if (!apiKey) return null;
+  const keys = getElevenLabsApiKeys();
+  if (keys.length === 0) return null;
 
   const tone = normalizeCallTone(params.tone);
   const stability = tone === "happy" || tone === "laughing" ? 0.35 : tone === "serious" ? 0.72 : 0.48;
   const style = tone === "happy" || tone === "laughing" || tone === "angry" ? 0.45 : 0.2;
 
-  const res = await fetch(
-    `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(params.voiceId)}?output_format=mp3_44100_128`,
-    {
-      method: "POST",
-      headers: {
-        "xi-api-key": apiKey,
-        "Content-Type": "application/json",
-        Accept: "audio/mpeg",
-      },
-      body: JSON.stringify({
-        text: params.text,
-        model_id: process.env.ELEVENLABS_MODEL_ID?.trim() || "eleven_flash_v2_5",
-        voice_settings: {
-          stability,
-          similarity_boost: 0.78,
-          style,
-          use_speaker_boost: true,
-        },
-      }),
-      signal: AbortSignal.timeout(9000),
-    }
-  );
+  for (let idx = 0; idx < keys.length; idx++) {
+    const apiKey = keys[idx];
+    try {
+      const res = await fetch(
+        `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(params.voiceId)}?output_format=mp3_44100_128`,
+        {
+          method: "POST",
+          headers: {
+            "xi-api-key": apiKey,
+            "Content-Type": "application/json",
+            Accept: "audio/mpeg",
+          },
+          body: JSON.stringify({
+            text: params.text,
+            model_id: process.env.ELEVENLABS_MODEL_ID?.trim() || "eleven_flash_v2_5",
+            voice_settings: {
+              stability,
+              similarity_boost: 0.78,
+              style,
+              use_speaker_boost: true,
+            },
+          }),
+          signal: AbortSignal.timeout(9000),
+        }
+      );
 
-  if (!res.ok) {
-    console.warn(`[/api/tts] ElevenLabs HTTP ${res.status}, falling back to Edge TTS`);
-    return null;
+      if (!res.ok) {
+        console.warn(`[/api/tts] ElevenLabs key #${idx + 1} HTTP ${res.status}, rotating...`);
+        continue;
+      }
+
+      const ab = await res.arrayBuffer();
+      if (ab.byteLength > 200) {
+        return Buffer.from(ab);
+      }
+    } catch (err: any) {
+      console.warn(`[/api/tts] ElevenLabs key #${idx + 1} error, rotating:`, err?.message || err);
+    }
   }
 
-  const ab = await res.arrayBuffer();
-  return ab.byteLength > 200 ? Buffer.from(ab) : null;
+  return null;
 }
 
 export async function POST(req: NextRequest) {
@@ -114,7 +144,7 @@ export async function POST(req: NextRequest) {
         ? process.env.ELEVENLABS_FEMALE_VOICE_ID?.trim() || voiceOption.elevenVoiceId
         : process.env.ELEVENLABS_MALE_VOICE_ID?.trim() || voiceOption.elevenVoiceId;
 
-    if (requestedEngine === "elevenlabs" && process.env.ELEVENLABS_API_KEY?.trim()) {
+    if (requestedEngine === "elevenlabs" && getElevenLabsApiKeys().length > 0) {
       const elevenText = sanitizeSpeechText(rawText, true);
       if (elevenText) {
         try {
