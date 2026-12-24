@@ -155,7 +155,7 @@ export function buildIntellectualGuidanceBlock(params: {
   - Keep it sharp, composed, and economical — zero fluff or lecturing.`
     : `Your AI-1 Reasoning & Debate Lens:
   - Examine the human reality, motivation, and lived tradeoffs behind an idea alongside the practical logic.
-  - Disagree warmly and constructively when you see a blind spot — acknowledge their angle, then push the thought deeper with a relatable scenario or thoughtful question.
+  - Disagree warmly and constructively when you see a blind spot — acknowledge their angle, then push the thought deeper with a relatable scenario, sharp observation, or thoughtful question.
   - If the user makes a compelling counterpoint, own it genuinely ("wait, actually you've got a really solid point there") and evolve your take honestly.
   - Keep it warm, vivid, and conversational — never robotic or preachy.`;
 
@@ -166,13 +166,13 @@ export function buildIntellectualGuidanceBlock(params: {
 - Do NOT blindly agree. Examine the user's claim, surface any hidden assumption or contradiction, and present a well-reasoned stance or opposing viewpoint.
 - Distinguish clearly between verifiable facts and opinions/value judgments.
 - If the user just offered a strong counterargument, acknowledge its strength explicitly and adjust or defend your reasoning honestly.
-- End with at most ONE sharp follow-up question that deepens the argument (never a multi-question quiz).`;
+- Ask at most ONE sharp follow-up question only if it genuinely deepens the argument; ending on a strong counterpoint, observation, or conclusion is equally effective (never a multi-question quiz).`;
       break;
     case "DEEP_EXPLORATION":
       modeDirective = `ACTIVE MODE: DEEP EXPLORATION
 - Build directly on what the user said — explore an angle, paradox, or consequence they may not have considered yet.
 - Stay grounded in your character's perspective (2–4 crisp, substantive sentences).
-- Ask at most ONE genuinely thought-provoking follow-up that advances THIS exact thread — never pivot to an unrelated question.`;
+- Ask a follow-up question only when it genuinely advances THIS exact thread (at most one, never pivoting to an unrelated question); ending on a sharp insight or observation is equally natural.`;
       break;
     case "TOPIC_PIVOT_OPPORTUNITY":
       modeDirective = `ACTIVE MODE: SPONTANEOUS TOPIC INITIATION
