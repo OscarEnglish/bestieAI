@@ -7,12 +7,13 @@ import {
   DEFAULT_TTS_VOICE,
   TTS_VOICES,
   getPersonaVoiceProfile,
-  VoiceEngine,
-  ENGINE_STORAGE_KEY,
-  getSavedVoiceEngine,
+  CallEngine,
+  CALL_ENGINE_STORAGE_KEY,
+  getSavedCallEngine,
 } from "@/lib/voice/voices";
 import { CallTone, getToneProsody } from "@/lib/voice/callTone";
 import { ContinuousCallRecorder } from "@/lib/audio/wavRecorder";
+import { GeminiLiveCallSession } from "@/lib/voice/geminiLiveClient";
 
 export interface LiveCallModalProps {
   open: boolean;
@@ -98,8 +99,8 @@ export function LiveCallModal({
   const [audioBlocked, setAudioBlocked] = useState(false);
   const [micPermissionTip, setMicPermissionTip] = useState(false);
   const [selectedVoice, setSelectedVoice] = useState<string>(DEFAULT_TTS_VOICE);
-  const [voiceEngine, setVoiceEngine] = useState<VoiceEngine>("elevenlabs");
-  const [voiceSource, setVoiceSource] = useState<"elevenlabs" | "edge" | "browser" | null>(null);
+  const [callEngine, setCallEngine] = useState<CallEngine>("gemini-live");
+  const [voiceSource, setVoiceSource] = useState<"gemini-live" | "elevenlabs" | "edge" | "browser" | null>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
   const elapsedSecRef = useRef(0);
   const callEndedReportedRef = useRef(false);
@@ -110,6 +111,7 @@ export function LiveCallModal({
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const objectUrlRef = useRef<string | null>(null);
   const recorderRef = useRef<ContinuousCallRecorder | null>(null);
+  const geminiLiveRef = useRef<GeminiLiveCallSession | null>(null);
   const ttsAbortRef = useRef<AbortController | null>(null);
   const turnAbortRef = useRef<AbortController | null>(null);
   const safetyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -122,7 +124,7 @@ export function LiveCallModal({
   const mutedRef = useRef(muted);
   const speakerOnRef = useRef(speakerOn);
   const selectedVoiceRef = useRef(selectedVoice);
-  const voiceEngineRef = useRef(voiceEngine);
+  const callEngineRef = useRef(callEngine);
   const busyRef = useRef(false);
   const synthUnlockedRef = useRef(false);
   const callbacksRef = useRef({ personaId, conversationId, onTurnCompleted });
@@ -131,11 +133,11 @@ export function LiveCallModal({
   mutedRef.current = muted;
   speakerOnRef.current = speakerOn;
   selectedVoiceRef.current = selectedVoice;
-  voiceEngineRef.current = voiceEngine;
+  callEngineRef.current = callEngine;
   callbacksRef.current = { personaId, conversationId, onTurnCompleted };
 
   useEffect(() => {
-    setVoiceEngine(getSavedVoiceEngine());
+    setCallEngine(getSavedCallEngine());
     const personaDefault = getPersonaVoiceProfile(personaName).voiceId;
     const perPersonaKey = `${VOICE_STORAGE_KEY}_${personaName || "default"}`;
     try {
@@ -327,7 +329,7 @@ export function LiveCallModal({
             text: cleaned,
             voice: selectedVoiceRef.current,
             tone,
-            engine: voiceEngineRef.current,
+            engine: callEngineRef.current === "edge" ? "edge" : "elevenlabs",
           }),
           signal: controller.signal,
         });
@@ -480,33 +482,100 @@ export function LiveCallModal({
     busyRef.current = true;
     setCallState("connecting");
 
-    const recorder = new ContinuousCallRecorder({
-      onLevel: (level) => setMicLevel(level),
-      onUtteranceReady: (blob) => {
-        void sendVoiceBlob(blob);
-      },
-    });
-    recorderRef.current = recorder;
-
     let cancelled = false;
-    recorder
-      .start()
-      .then(() => {
-        if (cancelled || !openRef.current) return;
-        setMicPermissionTip(false);
-        const greeting = initialReason
-          ? `Hey! Calling you now like we planned. What's up?`
-          : buildGreeting(userName);
-        setAiCaption(greeting);
-        void speakText(greeting, "happy", false);
-      })
-      .catch(() => {
-        if (cancelled || !openRef.current) return;
-        busyRef.current = false;
-        setMicPermissionTip(true);
-        setCallState("unsupported");
-        setLiveCaption("Microphone permission is needed for voice calls.");
+
+    const startFallbackRecorder = () => {
+      const recorder = new ContinuousCallRecorder({
+        onLevel: (level) => setMicLevel(level),
+        onUtteranceReady: (blob) => {
+          void sendVoiceBlob(blob);
+        },
       });
+      recorderRef.current = recorder;
+      recorder
+        .start()
+        .then(() => {
+          if (cancelled || !openRef.current) return;
+          setMicPermissionTip(false);
+          const greeting = initialReason
+            ? `Hey! Calling you now like we planned. What's up?`
+            : buildGreeting(userName);
+          setAiCaption(greeting);
+          void speakText(greeting, "happy", false);
+        })
+        .catch(() => {
+          if (cancelled || !openRef.current) return;
+          busyRef.current = false;
+          setMicPermissionTip(true);
+          setCallState("unsupported");
+          setLiveCaption("Microphone permission is needed for voice calls.");
+        });
+    };
+
+    const activeEngine = getSavedCallEngine();
+    if (activeEngine === "gemini-live") {
+      fetch("/api/live-token", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          personaId,
+          conversationId,
+        }),
+      })
+        .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`token_${r.status}`))))
+        .then(async (cfg) => {
+          if (cancelled || !openRef.current) return;
+          const liveSession = new GeminiLiveCallSession({
+            onStateChange: (st) => {
+              if (!openRef.current || mutedRef.current) return;
+              busyRef.current = st !== "listening";
+              setCallState(st);
+            },
+            onMicLevel: (lvl) => setMicLevel(lvl),
+            onUserTranscript: (txt) => setLiveCaption(txt),
+            onAiTranscript: (txt) => setAiCaption(txt),
+            onTurnComplete: (userText, aiText) => {
+              callbacksRef.current.onTurnCompleted?.(userText, aiText);
+              if (/\b(cut the call|end the call|hang up)\b/i.test(userText)) {
+                setTimeout(() => {
+                  if (openRef.current) endCall();
+                }, 900);
+              }
+            },
+            onError: () => {
+              // Seamless fallback to ElevenLabs/Edge recorder if Live WebSocket drops
+              if (!openRef.current || cancelled) return;
+              geminiLiveRef.current?.close();
+              geminiLiveRef.current = null;
+              if (!recorderRef.current) startFallbackRecorder();
+            },
+          });
+          geminiLiveRef.current = liveSession;
+          const greetingPrompt = initialReason
+            ? "You just rang the user as scheduled and they picked up. Greet them naturally in 1 short sentence."
+            : "The user just started a voice call with you. Greet them warmly first in 1 short sentence.";
+          await liveSession.connect({
+            token: cfg.token,
+            models: cfg.models,
+            voiceName: cfg.voiceName,
+            systemInstruction: cfg.systemInstruction,
+            greetingPrompt,
+          });
+          if (!cancelled && openRef.current) {
+            setMicPermissionTip(false);
+            setVoiceSource("gemini-live");
+            busyRef.current = false;
+          }
+        })
+        .catch(() => {
+          if (cancelled || !openRef.current) return;
+          geminiLiveRef.current?.close();
+          geminiLiveRef.current = null;
+          startFallbackRecorder();
+        });
+    } else {
+      startFallbackRecorder();
+    }
 
     const clock = setInterval(() => {
       elapsedSecRef.current += 1;
@@ -521,7 +590,9 @@ export function LiveCallModal({
       try {
         turnAbortRef.current?.abort();
       } catch {}
-      recorder.stop();
+      geminiLiveRef.current?.close();
+      geminiLiveRef.current = null;
+      recorderRef.current?.stop();
       recorderRef.current = null;
       stopSpeaking();
       busyRef.current = false;
@@ -537,6 +608,11 @@ export function LiveCallModal({
     const next = !muted;
     setMuted(next);
     mutedRef.current = next;
+    if (geminiLiveRef.current) {
+      geminiLiveRef.current.setMuted(next);
+      setCallState(next ? "muted" : "listening");
+      return;
+    }
     if (next) {
       recorderRef.current?.setCaptureActive(false);
       if (!busyRef.current) setCallState("muted");
@@ -551,6 +627,10 @@ export function LiveCallModal({
     const next = !speakerOn;
     setSpeakerOn(next);
     speakerOnRef.current = next;
+    if (geminiLiveRef.current) {
+      geminiLiveRef.current.setSpeakerMuted(!next);
+      return;
+    }
     if (!next && callState === "speaking") {
       stopSpeaking();
       busyRef.current = false;
@@ -567,17 +647,23 @@ export function LiveCallModal({
     } catch {}
   };
 
-  const handleEngineChange = (nextEngine: VoiceEngine) => {
+  const handleEngineChange = (nextEngine: CallEngine) => {
     unlockAudio();
-    setVoiceEngine(nextEngine);
-    voiceEngineRef.current = nextEngine;
+    setCallEngine(nextEngine);
+    callEngineRef.current = nextEngine;
     try {
-      localStorage.setItem(ENGINE_STORAGE_KEY, nextEngine);
+      localStorage.setItem(CALL_ENGINE_STORAGE_KEY, nextEngine);
     } catch {}
   };
 
   const handleOrbTap = () => {
     unlockAudio();
+    if (geminiLiveRef.current) {
+      if (callState === "speaking") {
+        geminiLiveRef.current.interrupt();
+      }
+      return;
+    }
     // Tap while AI is speaking -> interrupt & start listening immediately (like ChatGPT!)
     if (callState === "speaking") {
       stopSpeaking();
@@ -594,6 +680,8 @@ export function LiveCallModal({
 
   const endCall = () => {
     clearTimers();
+    geminiLiveRef.current?.close();
+    geminiLiveRef.current = null;
     recorderRef.current?.stop();
     recorderRef.current = null;
     stopSpeaking();
@@ -631,11 +719,14 @@ export function LiveCallModal({
         </p>
         <div className="pt-1 flex flex-wrap items-center justify-center gap-1.5">
           <select
-            value={voiceEngine}
-            onChange={(e) => handleEngineChange(e.target.value as VoiceEngine)}
-            aria-label="Choose voice engine"
+            value={callEngine}
+            onChange={(e) => handleEngineChange(e.target.value as CallEngine)}
+            aria-label="Choose call engine"
             className="bg-white/10 hover:bg-white/15 border border-white/15 rounded-full px-2.5 py-1 text-[11px] font-medium text-sky-200 outline-none cursor-pointer"
           >
+            <option value="gemini-live" className="bg-[#111b21] text-white">
+              Gemini Live
+            </option>
             <option value="elevenlabs" className="bg-[#111b21] text-white">
               ElevenLabs
             </option>
@@ -643,21 +734,29 @@ export function LiveCallModal({
               Edge TTS
             </option>
           </select>
-          <select
-            value={selectedVoice}
-            onChange={(e) => handleVoiceChange(e.target.value)}
-            aria-label="Choose AI voice"
-            className="bg-white/10 hover:bg-white/15 border border-white/15 rounded-full px-3 py-1 text-[11px] font-medium text-emerald-200 outline-none cursor-pointer"
-          >
-            {TTS_VOICES.map((v) => (
-              <option key={v.id} value={v.id} className="bg-[#111b21] text-white">
-                {v.label}
-              </option>
-            ))}
-          </select>
+          {callEngine !== "gemini-live" && (
+            <select
+              value={selectedVoice}
+              onChange={(e) => handleVoiceChange(e.target.value)}
+              aria-label="Choose AI voice"
+              className="bg-white/10 hover:bg-white/15 border border-white/15 rounded-full px-3 py-1 text-[11px] font-medium text-emerald-200 outline-none cursor-pointer"
+            >
+              {TTS_VOICES.map((v) => (
+                <option key={v.id} value={v.id} className="bg-[#111b21] text-white">
+                  {v.label}
+                </option>
+              ))}
+            </select>
+          )}
           {voiceSource && (
             <span className="text-[10px] px-2 py-0.5 rounded-full bg-white/5 border border-white/10 text-zinc-400">
-              {voiceSource === "elevenlabs" ? "ElevenLabs" : voiceSource === "edge" ? "Edge HD" : "Device"}
+              {voiceSource === "gemini-live"
+                ? "Gemini Live"
+                : voiceSource === "elevenlabs"
+                ? "ElevenLabs"
+                : voiceSource === "edge"
+                ? "Edge HD"
+                : "Device"}
             </span>
           )}
         </div>

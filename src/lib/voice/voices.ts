@@ -1,4 +1,14 @@
 export type VoiceEngine = "elevenlabs" | "edge";
+export type CallEngine = "gemini-live" | "elevenlabs" | "edge";
+export const CALL_ENGINE_STORAGE_KEY = "bestie_call_engine_v1";
+
+export function getSavedCallEngine(): CallEngine {
+  try {
+    const val = localStorage.getItem(CALL_ENGINE_STORAGE_KEY);
+    if (val === "gemini-live" || val === "elevenlabs" || val === "edge") return val;
+  } catch {}
+  return "gemini-live";
+}
 
 export interface TtsVoiceOption {
   id: string;
