@@ -1,8 +1,15 @@
 "use client";
 
-import React, { useEffect, useRef } from "react";
-import { Phone, PhoneOff } from "lucide-react";
+import React, { useEffect, useRef, useState } from "react";
+import { Phone, PhoneOff, Music2 } from "lucide-react";
 import { AI_AVATARS, AiAvatarId } from "./avatars";
+import {
+  RINGTONES,
+  RingtoneId,
+  getSavedRingtone,
+  saveRingtone,
+  playRingtoneBurst,
+} from "@/lib/voice/ringtones";
 
 export interface IncomingCallModalProps {
   open: boolean;
@@ -27,6 +34,13 @@ export function IncomingCallModal({
 }: IncomingCallModalProps) {
   const ringTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const missTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [ringtoneId, setRingtoneId] = useState<RingtoneId>("classic");
+
+  useEffect(() => {
+    if (open) {
+      setRingtoneId(getSavedRingtone());
+    }
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -48,46 +62,7 @@ export function IncomingCallModal({
           (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
         if (!Ctx) return;
         if (!audioCtx) audioCtx = new Ctx();
-        if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
-
-        const now = audioCtx.currentTime;
-        // Route through a DynamicsCompressor so our classic twin-chime phone ring sounds loud & punchy
-        const compressor = audioCtx.createDynamicsCompressor();
-        compressor.threshold.setValueAtTime(-14, now);
-        compressor.ratio.setValueAtTime(6, now);
-        compressor.connect(audioCtx.destination);
-
-        const pulses = [
-          { start: 0.0, dur: 0.2, f1: 880.0, f2: 1108.73, f3: 1318.51 }, // A major triad
-          { start: 0.22, dur: 0.2, f1: 987.77, f2: 1244.51, f3: 1479.98 },
-          { start: 0.44, dur: 0.2, f1: 880.0, f2: 1108.73, f3: 1318.51 },
-          { start: 0.66, dur: 0.32, f1: 1046.5, f2: 1318.51, f3: 1567.98 },
-        ];
-        for (const p of pulses) {
-          const osc1 = audioCtx.createOscillator();
-          const osc2 = audioCtx.createOscillator();
-          const osc3 = audioCtx.createOscillator();
-          const gain = audioCtx.createGain();
-          osc1.type = "triangle";
-          osc2.type = "sine";
-          osc3.type = "sine";
-          osc1.frequency.setValueAtTime(p.f1, now + p.start);
-          osc2.frequency.setValueAtTime(p.f2, now + p.start);
-          osc3.frequency.setValueAtTime(p.f3, now + p.start);
-          gain.gain.setValueAtTime(0.001, now + p.start);
-          gain.gain.exponentialRampToValueAtTime(0.95, now + p.start + 0.015);
-          gain.gain.exponentialRampToValueAtTime(0.001, now + p.start + p.dur);
-          osc1.connect(gain);
-          osc2.connect(gain);
-          osc3.connect(gain);
-          gain.connect(compressor);
-          osc1.start(now + p.start);
-          osc2.start(now + p.start);
-          osc3.start(now + p.start);
-          osc1.stop(now + p.start + p.dur + 0.02);
-          osc2.stop(now + p.start + p.dur + 0.02);
-          osc3.stop(now + p.start + p.dur + 0.02);
-        }
+        playRingtoneBurst(audioCtx, ringtoneId);
       } catch {}
     };
 
@@ -109,11 +84,19 @@ export function IncomingCallModal({
       } catch {}
       if (audioCtx) audioCtx.close().catch(() => {});
     };
-  }, [open, onDecline]);
+  }, [open, onDecline, ringtoneId]);
+
+  const cycleRingtone = () => {
+    const idx = RINGTONES.findIndex((r) => r.id === ringtoneId);
+    const next = RINGTONES[(idx + 1) % RINGTONES.length].id;
+    setRingtoneId(next);
+    saveRingtone(next);
+  };
 
   if (!open) return null;
 
   const avatarMeta = AI_AVATARS[aiAvatar] || AI_AVATARS.teddy;
+  const activeRingtoneLabel = RINGTONES.find((r) => r.id === ringtoneId)?.label || "Classic Phone Ring";
 
   return (
     <div className="fixed inset-0 z-50 flex flex-col items-center justify-between bg-gradient-to-b from-[#0b141a] via-[#102429] to-[#081015] text-white p-8 animate-in fade-in duration-200">
@@ -123,6 +106,14 @@ export function IncomingCallModal({
         </p>
         <h2 className="text-3xl font-bold">{personaName}</h2>
         <p className="text-xs text-zinc-400">{reason || "Bestie AI is calling you..."}</p>
+        <button
+          type="button"
+          onClick={cycleRingtone}
+          className="mt-2 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/10 hover:bg-white/15 border border-white/15 text-[11px] text-emerald-200 transition-colors"
+        >
+          <Music2 className="w-3 h-3" />
+          <span>Tone: {activeRingtoneLabel}</span>
+        </button>
       </div>
 
       <div className="relative flex items-center justify-center">

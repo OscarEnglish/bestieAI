@@ -81,11 +81,14 @@ export class GeminiLiveCallSession {
   private silentGain: GainNode | null = null;
 
   private playCtx: AudioContext | null = null;
+  private playGainNode: GainNode | null = null;
+  private playCompressor: DynamicsCompressorNode | null = null;
   private nextPlayTime = 0;
   private activeSources = new Set<AudioBufferSourceNode>();
 
   private muted = false;
   private speakerMuted = false;
+  private speakerBoost = false;
   private closed = false;
   private currentUserTurn = "";
   private currentAiTurn = "";
@@ -137,6 +140,15 @@ export class GeminiLiveCallSession {
       (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     this.playCtx = new AudioCtxCtor({ sampleRate: 24000 });
     if (this.playCtx.state === "suspended") await this.playCtx.resume();
+    const compressor = this.playCtx.createDynamicsCompressor();
+    compressor.threshold.setValueAtTime(-16, this.playCtx.currentTime);
+    compressor.ratio.setValueAtTime(6, this.playCtx.currentTime);
+    const gainNode = this.playCtx.createGain();
+    gainNode.gain.setValueAtTime(this.speakerBoost ? 2.4 : 1.0, this.playCtx.currentTime);
+    gainNode.connect(compressor);
+    compressor.connect(this.playCtx.destination);
+    this.playGainNode = gainNode;
+    this.playCompressor = compressor;
 
     await this.openSocket(false);
 
@@ -147,7 +159,7 @@ export class GeminiLiveCallSession {
     const sampleRate = micCtx.sampleRate || 44100;
 
     const source = micCtx.createMediaStreamSource(stream);
-    const processor = micCtx.createScriptProcessor(2048, 1, 1);
+    const processor = micCtx.createScriptProcessor(1024, 1, 1);
     const silentGain = micCtx.createGain();
     silentGain.gain.value = 0;
 
@@ -261,10 +273,10 @@ export class GeminiLiveCallSession {
                   : {},
                 realtimeInputConfig: {
                   automaticActivityDetection: {
-                    startOfSpeechSensitivity: StartSensitivity.START_SENSITIVITY_HIGH,
+                    startOfSpeechSensitivity: StartSensitivity.START_SENSITIVITY_LOW,
                     endOfSpeechSensitivity: EndSensitivity.END_SENSITIVITY_HIGH,
                     prefixPaddingMs: 120,
-                    silenceDurationMs: 320,
+                    silenceDurationMs: 200,
                   },
                 },
                 inputAudioTranscription: {},
@@ -422,7 +434,7 @@ export class GeminiLiveCallSession {
 
       const source = this.playCtx.createBufferSource();
       source.buffer = buffer;
-      source.connect(this.playCtx.destination);
+      source.connect(this.playGainNode || this.playCtx.destination);
 
       const now = this.playCtx.currentTime;
       if (this.nextPlayTime < now) this.nextPlayTime = now + 0.02;
@@ -456,6 +468,21 @@ export class GeminiLiveCallSession {
   setSpeakerMuted(muted: boolean): void {
     this.speakerMuted = muted;
     if (muted) this.stopPlaybackQueue();
+  }
+
+  setSpeakerBoost(boosted: boolean): void {
+    this.speakerBoost = boosted;
+    if (this.playGainNode && this.playCtx) {
+      this.playGainNode.gain.setValueAtTime(boosted ? 2.4 : 1.0, this.playCtx.currentTime);
+    }
+  }
+
+  finishTurn(): void {
+    if (this.closed || !this.session) return;
+    try {
+      this.session.sendRealtimeInput({ audioStreamEnd: true });
+      this.callbacks.onStateChange("thinking");
+    } catch {}
   }
 
   interrupt(): void {
@@ -495,6 +522,8 @@ export class GeminiLiveCallSession {
       this.micCtx.close().catch(() => {});
       this.micCtx = null;
     }
+    this.playGainNode = null;
+    this.playCompressor = null;
     if (this.playCtx) {
       this.playCtx.close().catch(() => {});
       this.playCtx = null;

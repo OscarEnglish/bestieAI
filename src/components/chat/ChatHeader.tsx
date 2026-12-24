@@ -22,10 +22,19 @@ import {
   Download,
   Phone,
   BookOpen,
+  Music2,
+  Volume2,
 } from "lucide-react";
 import { CHAT_THEMES, ChatThemeId } from "./themes";
 import { AI_AVATARS, AiAvatarId } from "./avatars";
 import { APP_VERSION, APP_NAME, APP_BRAND } from "@/lib/version";
+import {
+  RINGTONES,
+  RingtoneId,
+  getSavedRingtone,
+  saveRingtone,
+  previewRingtone,
+} from "@/lib/voice/ringtones";
 
 export interface PersonaInfo {
   id: string;
@@ -479,6 +488,40 @@ export function ChatHeader({
                 )}
               </div>
             )}
+
+            {/* Call Ringtone Picker */}
+            <div className="px-3 py-2 border-b border-[#111b21] space-y-1.5">
+              <div className="flex items-center justify-between text-[10px] text-[#8696a0]">
+                <span className="flex items-center gap-1.5">
+                  <Music2 className="w-3.5 h-3.5 text-emerald-400" />
+                  Call Ringtone
+                </span>
+                <button
+                  type="button"
+                  onClick={() => previewRingtone(getSavedRingtone())}
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#111b21] hover:bg-emerald-500/20 text-emerald-300 transition-colors"
+                >
+                  <Volume2 className="w-3 h-3" />
+                  Test
+                </button>
+              </div>
+              <select
+                defaultValue={typeof window !== "undefined" ? getSavedRingtone() : "classic"}
+                onChange={(e) => {
+                  const id = e.target.value as RingtoneId;
+                  saveRingtone(id);
+                  previewRingtone(id);
+                }}
+                aria-label="Call Ringtone"
+                className="w-full bg-[#111b21] border border-white/10 rounded-lg px-2 py-1 text-xs text-[#e9edef] outline-none"
+              >
+                {RINGTONES.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.label}
+                  </option>
+                ))}
+              </select>
+            </div>
 
             {/* Notifications Toggle */}
             {onTogglePush && (

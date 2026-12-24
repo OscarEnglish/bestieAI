@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState, useCallback } from "react";
-import { PhoneOff, Mic, MicOff, Volume2, VolumeX } from "lucide-react";
+import { PhoneOff, Mic, MicOff, Volume2, VolumeX, Megaphone } from "lucide-react";
 import { AI_AVATARS, AiAvatarId } from "./avatars";
 import {
   DEFAULT_TTS_VOICE,
@@ -32,6 +32,7 @@ export interface LiveCallModalProps {
 type CallState = "connecting" | "listening" | "thinking" | "speaking" | "muted" | "unsupported";
 
 const VOICE_STORAGE_KEY = "bestie_tts_voice_v2";
+const SPEAKER_BOOST_STORAGE_KEY = "bestie_speaker_boost_v1";
 const SILENT_WAV =
   "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=";
 const POST_SPEECH_MIC_DELAY_MS = 220;
@@ -96,6 +97,7 @@ export function LiveCallModal({
   const [callState, setCallState] = useState<CallState>("connecting");
   const [muted, setMuted] = useState(false);
   const [speakerOn, setSpeakerOn] = useState(true);
+  const [speakerBoost, setSpeakerBoost] = useState(false);
   const [audioBlocked, setAudioBlocked] = useState(false);
   const [micPermissionTip, setMicPermissionTip] = useState(false);
   const [selectedVoice, setSelectedVoice] = useState<string>(DEFAULT_TTS_VOICE);
@@ -551,6 +553,12 @@ export function LiveCallModal({
             },
           });
           geminiLiveRef.current = liveSession;
+          let savedBoost = false;
+          try {
+            savedBoost = localStorage.getItem(SPEAKER_BOOST_STORAGE_KEY) === "1";
+          } catch {}
+          setSpeakerBoost(savedBoost);
+          liveSession.setSpeakerBoost(savedBoost);
           const greetingPrompt = initialReason
             ? "You just rang the user as scheduled and they picked up. Greet them naturally in 1 short sentence."
             : "The user just started a voice call with you. Greet them warmly first in 1 short sentence.";
@@ -648,6 +656,16 @@ export function LiveCallModal({
     }
   };
 
+  const toggleSpeakerBoost = () => {
+    unlockAudio();
+    const next = !speakerBoost;
+    setSpeakerBoost(next);
+    try {
+      localStorage.setItem(SPEAKER_BOOST_STORAGE_KEY, next ? "1" : "0");
+    } catch {}
+    geminiLiveRef.current?.setSpeakerBoost(next);
+  };
+
   const handleVoiceChange = (nextVoice: string) => {
     unlockAudio();
     setSelectedVoice(nextVoice);
@@ -671,6 +689,8 @@ export function LiveCallModal({
     if (geminiLiveRef.current) {
       if (callState === "speaking") {
         geminiLiveRef.current.interrupt();
+      } else if (callState === "listening") {
+        geminiLiveRef.current.finishTurn();
       }
       return;
     }
@@ -829,39 +849,64 @@ export function LiveCallModal({
       </div>
 
       {/* Bottom Call Controls */}
-      <div className="flex items-center gap-5 pb-6">
-        <button
-          type="button"
-          onClick={toggleMute}
-          className={`w-14 h-14 rounded-full flex items-center justify-center border transition-all ${
-            muted ? "bg-white/20 border-white/40 text-white" : "bg-white/10 border-white/15 text-zinc-200 hover:bg-white/15"
-          }`}
-          title={muted ? "Unmute" : "Mute"}
-        >
-          {muted ? <MicOff className="w-6 h-6" /> : <Mic className="w-6 h-6" />}
-        </button>
+      <div className="flex items-start gap-4 sm:gap-5 pb-6">
+        <div className="flex flex-col items-center gap-1.5">
+          <button
+            type="button"
+            onClick={toggleMute}
+            className={`w-14 h-14 rounded-full flex items-center justify-center border transition-all ${
+              muted ? "bg-white/20 border-white/40 text-white" : "bg-white/10 border-white/15 text-zinc-200 hover:bg-white/15"
+            }`}
+            title={muted ? "Unmute mic" : "Mute mic"}
+          >
+            {muted ? <MicOff className="w-6 h-6" /> : <Mic className="w-6 h-6" />}
+          </button>
+          <span className="text-[10px] text-zinc-400">{muted ? "Muted" : "Mic"}</span>
+        </div>
 
-        <button
-          type="button"
-          onClick={endCall}
-          className="w-16 h-16 rounded-full bg-red-600 hover:bg-red-500 text-white flex items-center justify-center shadow-2xl shadow-red-950/60 transition-transform active:scale-95"
-          title="End Call"
-        >
-          <PhoneOff className="w-7 h-7" />
-        </button>
+        <div className="flex flex-col items-center gap-1.5">
+          <button
+            type="button"
+            onClick={toggleSpeakerBoost}
+            className={`w-14 h-14 rounded-full flex items-center justify-center border transition-all ${
+              speakerBoost
+                ? "bg-amber-500/25 border-amber-400/60 text-amber-300 shadow-lg shadow-amber-950/40"
+                : "bg-white/10 border-white/15 text-zinc-200 hover:bg-white/15"
+            }`}
+            title="Loud Boost (amplifies AI voice volume; browsers cannot switch phone earpiece)"
+          >
+            <Megaphone className="w-6 h-6" />
+          </button>
+          <span className="text-[10px] text-zinc-400">{speakerBoost ? "Boost ON" : "Boost"}</span>
+        </div>
 
-        <button
-          type="button"
-          onClick={toggleSpeaker}
-          className={`w-14 h-14 rounded-full flex items-center justify-center border transition-all ${
-            !speakerOn
-              ? "bg-white/20 border-white/40 text-white"
-              : "bg-emerald-500/20 border-emerald-400/40 text-emerald-300 hover:bg-emerald-500/30"
-          }`}
-          title={speakerOn ? "Speaker On (tap to mute voice)" : "Speaker Off (tap to hear voice)"}
-        >
-          {speakerOn ? <Volume2 className="w-6 h-6" /> : <VolumeX className="w-6 h-6" />}
-        </button>
+        <div className="flex flex-col items-center gap-1.5">
+          <button
+            type="button"
+            onClick={endCall}
+            className="w-16 h-16 rounded-full bg-red-600 hover:bg-red-500 text-white flex items-center justify-center shadow-2xl shadow-red-950/60 transition-transform active:scale-95"
+            title="End Call"
+          >
+            <PhoneOff className="w-7 h-7" />
+          </button>
+          <span className="text-[10px] text-zinc-400">End</span>
+        </div>
+
+        <div className="flex flex-col items-center gap-1.5">
+          <button
+            type="button"
+            onClick={toggleSpeaker}
+            className={`w-14 h-14 rounded-full flex items-center justify-center border transition-all ${
+              !speakerOn
+                ? "bg-white/20 border-white/40 text-white"
+                : "bg-emerald-500/20 border-emerald-400/40 text-emerald-300 hover:bg-emerald-500/30"
+            }`}
+            title={speakerOn ? "AI Voice On (tap to mute AI)" : "AI Voice Muted (tap to unmute)"}
+          >
+            {speakerOn ? <Volume2 className="w-6 h-6" /> : <VolumeX className="w-6 h-6" />}
+          </button>
+          <span className="text-[10px] text-zinc-400">{speakerOn ? "Voice" : "Silent"}</span>
+        </div>
       </div>
     </div>
   );
